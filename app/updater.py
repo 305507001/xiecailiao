@@ -230,7 +230,9 @@ Start-Transcript -Path (Join-Path $work 'update.log') -Append | Out-Null
 try {{
   $x = Join-Path $work 'x'
   if (Test-Path $x) {{ Remove-Item $x -Recurse -Force }}
-  Expand-Archive -Path $zip -DestinationPath $x -Force
+  # 不用 Expand-Archive：部分 Windows 上它会报“找不到 ExtractToDirectory 的重载”（实测）
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $x)
   $new = Get-ChildItem $x -Recurse -Filter $exe | Select-Object -First 1
   if (-not $new) {{ throw "安装包里没有 $exe" }}
   for ($i = 0; $i -lt 120 -and (Get-Process -Id $procId -ErrorAction SilentlyContinue); $i++) {{ Start-Sleep -Milliseconds 500 }}
