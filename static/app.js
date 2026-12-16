@@ -83,6 +83,24 @@ function setStatus(el, kind, text) {
   el.innerHTML = (kind === "info" ? '<span class="spinner"></span>' : "") + esc(text);
 }
 
+/* 保存文件：独立窗口里弹“存储为”对话框；浏览器里走下载。返回给用户看的提示。 */
+async function saveBlob(blob, filename) {
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.save_file) {
+    const b64 = await new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(String(r.result).split(",")[1]);
+      r.onerror = () => rej(new Error("读取文件失败"));
+      r.readAsDataURL(blob);
+    });
+    const path = await window.pywebview.api.save_file(filename, b64);
+    return path ? "已保存到：" + path : "已取消保存。";
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  return "已保存，在浏览器的“下载”里。";
+}
+
 function toast(text) {
   const t = $("#toast"); t.textContent = text; t.classList.add("show");
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2500);
@@ -101,6 +119,7 @@ function docTypeOptions(selected, extra) {
 
 /* ============ 页面切换 ============ */
 function showPage(name) {
+  if (name !== "write" && App.pages.write && App.pages.write.onHide) App.pages.write.onHide();
   $$("nav.tabs button").forEach(b => b.classList.toggle("active", b.dataset.page === name));
   $$(".page").forEach(p => p.classList.toggle("active", p.id === "page-" + name));
   const pg = App.pages[name];
@@ -177,237 +196,539 @@ App.pages.settings = (() => {
       const d = await api("/api/config");
       App.config = d.config; presets = d.presets;
       fill(d.config); renderPresets();
+      $("#data-dir").textContent = d.data_dir;
+      $("#btn-quit").style.display = d.run_mode === "browser" ? "" : "none";
       $("#key-missing").style.display = d.has_key ? "none" : "block";
       return d;
     },
   };
 })();
 
-/* ============ 写材料 ============ */
+/* ============ 写材料（对话式） ============ */
 App.pages.write = (() => {
-  const S = { form: null, results: [], docIds: [], outline: "", parsed: null, written: [], handle: null,
-              stopped: false, checkItems: [] };
+  const EXAMPLES = ["写一篇在全局集体廉政谈话暨警示教育大会上的讲话稿", "写一篇本单位2026年度工作总结",
+    "写一篇主题教育学习心得体会，1500字左右", "写一篇关于优化营商环境工作情况的汇报", "写一份安全生产专项整治工作方案"];
+  const DETAIL = ["doc_type", "title", "occasion", "speaker", "date", "word_count", "materials", "requirements"];
+  const S = { form: null, refs: [], docIds: [], outline: "", parts: [], stage: "none", handle: null, busy: false,
+              stopped: false, checkItems: [], attach: { hero: [], chat: [] }, chatOn: false };
 
-  function setStep(n) {
-    $$("#w-steps span").forEach((s, i) => { s.className = i + 1 < n ? "done" : i + 1 === n ? "active" : ""; });
-    for (let i = 1; i <= 5; i++) $("#w-step" + i).style.display = i <= n ? "" : "none";
-    const el = $("#w-step" + n);
-    if (n > 1) setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  /* ---------- 小工具 ---------- */
+  function showChat(on) {
+    S.chatOn = on;
+    $("#wr-hero").style.display = on ? "none" : "";
+    $("#wr-chat").style.display = on ? "flex" : "none";
+    document.querySelector("main").classList.toggle("wide", on);
   }
-  function readForm() {
-    return { doc_type: $("#w-doc_type").value, title: $("#w-title").value.trim(), occasion: $("#w-occasion").value.trim(),
-      speaker: $("#w-speaker").value.trim(), date: $("#w-date").value.trim(), word_count: $("#w-word_count").value || 3000,
-      materials: $("#w-materials").value.trim(), requirements: $("#w-requirements").value.trim() };
+  function scrollChat() { const c = $("#chat-msgs"); c.scrollTop = c.scrollHeight; }
+  function addMsg(role, text) {
+    const el = document.createElement("div");
+    el.className = "msg " + role;
+    if (role === "user") el.innerHTML = '<div class="bubble"></div>';
+    else el.innerHTML = '<div class="bubble"><div class="msg-stage"></div><div class="msg-text"></div><div class="msg-extra"></div></div>';
+    $("#chat-msgs").appendChild(el);
+    const m = { el, bubble: el.querySelector(".bubble"), stageEl: el.querySelector(".msg-stage"),
+                text: el.querySelector(".msg-text") || el.querySelector(".bubble"), extra: el.querySelector(".msg-extra") };
+    if (text) m.text.textContent = text;
+    scrollChat();
+    return m;
   }
-  function toggleSpeech() {
-    const sp = $("#w-doc_type").value === "讲话稿";
-    $("#w-speaker-row").style.display = sp ? "" : "none";
-    $("#w-subtitle-row").style.display = sp ? "" : "none";
+  function stage(m, text) { m.stageEl.innerHTML = text ? '<span class="spinner"></span>' + esc(text) : ""; scrollChat(); }
+  function setBusy(b) {
+    S.busy = b;
+    $("#chat-send").disabled = b;
+    $("#chat-stop").style.display = b ? "" : "none";
   }
-  $("#w-doc_type").addEventListener("change", toggleSpeech);
+  /* 流式请求：onItem 处理每一行；返回 {aborted} */
+  async function stream(path, body, onItem) {
+    S.handle = streamApi(path, body, onItem);
+    try { return await S.handle.promise; } finally { S.handle = null; }
+  }
+  $("#chat-stop").addEventListener("click", () => { S.stopped = true; if (S.handle) S.handle.abort(); });
 
-  /* ---- ② 找范文 ---- */
-  $("#w-go-search").addEventListener("click", async () => {
-    const f = readForm();
-    if (!f.title) { setStatus("#w-status1", "err", "请先填写“标题或主题”。"); return; }
-    if (!App.config.api_key) { setStatus("#w-status1", "err", "还没有填写密钥，请先到“设置”页填写。"); return; }
-    S.form = f;
-    setStatus("#w-status1", "info", "正在范文库里查找相似的稿子……");
-    try {
-      const d = await api("/api/search", { body: f });
-      S.results = d.results;
-      setStatus("#w-status1");
-      renderResults();
-      setStep(2);
-    } catch (e) { setStatus("#w-status1", "err", e.message); }
-  });
-  function renderResults() {
-    const box = $("#w-results");
-    if (!S.results.length) {
-      box.innerHTML = '<div class="status show info" style="display:block">范文库里没有找到相关稿子，将不参考范文直接生成。建议先到“范文库”导入本单位历史材料。</div>';
-      return;
-    }
-    box.innerHTML = S.results.map((r, i) => `<label class="result-item">
-      <input type="checkbox" data-id="${r.doc_id}" checked>
-      <div><b>${esc(r.title)}</b> ${r.same_type ? "" : '<span class="tag other">非同类</span>'}
-        ${r.is_good ? '<span class="tag good">好稿</span>' : ""}${r.is_final ? '<span class="tag final">定稿</span>' : ""}
-        <div class="meta">${esc(r.doc_type)} · ${r.year || "年份未知"} · 得分 ${r.score}</div>
-        <div class="hint">${esc(r.summary || "").slice(0, 120)}</div></div></label>`).join("");
-  }
-  $("#w-back1").addEventListener("click", () => setStep(1));
-
-  /* ---- ③ 提纲 ---- */
-  function startOutline() {
-    S.docIds = $$("#w-results input[type=checkbox]").filter(x => x.checked).map(x => +x.dataset.id);
-    setStep(3);
-    const ta = $("#w-outline");
-    ta.value = "";
-    setStatus("#w-status3", "info", "正在生成提纲，文字会陆续出现……");
-    $("#w-stop-outline").style.display = "";
-    $("#w-go-write").disabled = true;
-    S.handle = streamApi("/api/outline", { form: S.form, doc_ids: S.docIds }, o => {
-      if (o.t) { ta.value += o.t; ta.scrollTop = ta.scrollHeight; }
-      if (o.done) ta.value = o.text;
+  /* ---------- 可拖动的分隔线（记住宽度） ---------- */
+  (() => {
+    const lay = $("#wr-chat"), sp = $("#splitter");
+    const saved = parseFloat(localStorage.getItem("xcl-chat-w") || "");
+    if (saved >= 20 && saved <= 75) lay.style.setProperty("--chat-w", saved + "%");
+    sp.addEventListener("mousedown", e => {
+      e.preventDefault();
+      sp.classList.add("drag"); lay.classList.add("dragging");
+      const rect = lay.getBoundingClientRect();
+      const move = ev => {
+        const pct = Math.min(75, Math.max(20, (ev.clientX - rect.left) / rect.width * 100));
+        lay.style.setProperty("--chat-w", pct.toFixed(1) + "%");
+      };
+      const up = () => {
+        document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up);
+        sp.classList.remove("drag"); lay.classList.remove("dragging");
+        localStorage.setItem("xcl-chat-w", parseFloat(lay.style.getPropertyValue("--chat-w")));
+      };
+      document.addEventListener("mousemove", move); document.addEventListener("mouseup", up);
     });
-    S.handle.promise.then(r => {
-      setStatus("#w-status3", r.aborted ? "err" : "ok", r.aborted ? "已停止。可以手动补全提纲，或点“重新生成提纲”。" : "提纲已生成。请检查修改，然后点“下一步”。");
-    }).catch(e => setStatus("#w-status3", "err", e.message))
-      .finally(() => { $("#w-stop-outline").style.display = "none"; $("#w-go-write").disabled = false; S.handle = null; });
-  }
-  $("#w-go-outline").addEventListener("click", startOutline);
-  $("#w-redo-outline").addEventListener("click", startOutline);
-  $("#w-stop-outline").addEventListener("click", () => S.handle && S.handle.abort());
+    sp.addEventListener("dblclick", () => { lay.style.setProperty("--chat-w", "42%"); localStorage.removeItem("xcl-chat-w"); });
+  })();
 
-  /* ---- ④ 分段写 ---- */
-  $("#w-go-write").addEventListener("click", async () => {
-    S.outline = $("#w-outline").value.trim();
-    if (!S.outline) { setStatus("#w-status3", "err", "提纲是空的。"); return; }
-    try {
-      S.parsed = await api("/api/parse_outline", { body: { outline: S.outline, form: S.form } });
-    } catch (e) { setStatus("#w-status3", "err", e.message); return; }
-    if (S.parsed.parts.length <= 2) {
-      setStatus("#w-status3", "err", "提纲里没有找到“一、”“二、”这样的一级标题，请修改提纲后再试。"); return;
+  /* ---------- 添加素材 ---------- */
+  let attachTarget = "hero";
+  $$("[data-attach]").forEach(b => b.addEventListener("click", () => { attachTarget = b.dataset.attach; $("#attach-file").click(); }));
+  $("#attach-file").addEventListener("change", async () => {
+    const t = attachTarget;
+    for (const f of Array.from($("#attach-file").files)) {
+      try {
+        const d = await api("/api/extract_text", { body: f, raw: true, headers: { "X-Filename": encodeURIComponent(f.name) } });
+        S.attach[t].push(d);
+      } catch (e) { toast(e.message); }
     }
-    S.written = S.parsed.parts.map(() => "");
-    S.done = S.parsed.parts.map(() => false);
-    $("#w-sections").innerHTML = S.parsed.parts.map((p, i) => `<div class="section-block" id="w-sec-${i}">
-      <div class="sec-head"><span>${esc(p.name)} <span class="hint">（约 ${p.words} 字）</span> <span class="hint" id="w-sec-st-${i}">等待中</span></span>
-        <button class="btn gray small" data-rewrite="${i}">重写这部分</button></div>
-      <div class="sec-text" id="w-sec-text-${i}" contenteditable="true"></div></div>`).join("");
-    $("#w-go-check").style.display = "none";
-    setStep(4);
-    writeFrom(0);
+    $("#attach-file").value = "";
+    renderAttach(t);
+  });
+  function renderAttach(t) {
+    $("#" + t + "-attach").innerHTML = S.attach[t].map((a, i) =>
+      `<span class="attach-chip">📎 ${esc(a.file)}（${a.chars}字）<b data-rm="${t}:${i}" title="移除">✕</b></span>`).join("");
+  }
+  document.addEventListener("click", e => {
+    const rm = e.target.dataset && e.target.dataset.rm;
+    if (!rm) return;
+    const [t, i] = rm.split(":");
+    S.attach[t].splice(+i, 1); renderAttach(t);
+  });
+  function takeAttach(t) {
+    const list = S.attach[t]; S.attach[t] = []; renderAttach(t);
+    return list;
+  }
+
+  /* ---------- 写作要求标签 ---------- */
+  function renderChips() {
+    const f = S.form || {};
+    const chips = [f.doc_type, f.title && "《" + f.title + "》", f.occasion, f.speaker, f.word_count && "约" + f.word_count + "字",
+      f.materials ? "素材 " + f.materials.length + " 字" : "未加素材"].filter(Boolean);
+    $("#chat-chips").innerHTML = chips.map(c => `<span class="chip" title="${esc(c)}">${esc(c)}</span>`).join("") + '<span class="chip edit">✎ 修改</span>';
+  }
+  $("#chat-chips").addEventListener("click", () => {
+    if (!S.form) return;
+    const f = S.form;
+    openModal(`<h2>写作要求</h2>
+      <div class="form-row"><label>材料类型</label><div class="field"><select id="ed-doc_type" style="width:auto">${docTypeOptions(f.doc_type)}</select></div></div>
+      <div class="form-row"><label>标题</label><div class="field"><input type="text" id="ed-title" value="${esc(f.title || "")}"></div></div>
+      <div class="form-row"><label>场合与对象</label><div class="field"><input type="text" id="ed-occasion" value="${esc(f.occasion || "")}"></div></div>
+      <div class="form-row"><label>讲话人</label><div class="field inline"><input type="text" id="ed-speaker" value="${esc(f.speaker || "")}">
+        <input type="text" id="ed-date" placeholder="日期" value="${esc(f.date || "")}" style="width:200px"></div></div>
+      <div class="form-row"><label>目标字数</label><div class="field"><input type="number" id="ed-word_count" value="${esc(f.word_count || "")}" style="width:140px"> 字</div></div>
+      <div class="form-row"><label>要点与素材</label><div class="field"><textarea id="ed-materials" rows="8">${esc(f.materials || "")}</textarea></div></div>
+      <div class="form-row"><label>其他要求</label><div class="field"><textarea id="ed-requirements" rows="2">${esc(f.requirements || "")}</textarea></div></div>
+      <button class="btn" id="ed-save">保存</button><button class="btn gray" onclick="closeModal()">取消</button>`);
+    $("#ed-save").addEventListener("click", () => {
+      DETAIL.forEach(k => { const el = $("#ed-" + k); if (el) S.form[k] = el.value.trim(); });
+      S.form.titleLocked = !!S.form.title; S.refsLoaded = false; S.refs = [];
+      closeModal(); renderChips(); updateSubtitle();
+      const m = addMsg("ai", "已更新写作要求。");
+      m.extra.innerHTML = '<button class="btn small" data-act="outline">按新要求重新生成提纲</button>';
+    });
   });
 
-  function writeOne(i) {
-    return new Promise((resolve, reject) => {
-      const box = $("#w-sec-text-" + i);
-      box.textContent = "";
-      $("#w-sec-st-" + i).textContent = "正在写……";
-      $("#w-stop").style.display = "";
-      const finish = () => { S.handle = null; if (!S.batch) $("#w-stop").style.display = "none"; };
-      $("#w-sec-" + i).scrollIntoView({ behavior: "smooth", block: "nearest" });
-      collectWritten();
-      S.handle = streamApi("/api/section", { form: S.form, outline: S.outline, part_index: i,
-        written: S.written, doc_ids: S.docIds }, o => {
-        if (o.stage) setStatus("#w-status4", "info", o.stage);
-        if (o.t) box.textContent += o.t;
-        if (o.done) box.textContent = o.text;
-      });
-      S.handle.promise.then(r => {
-        finish();
-        if (r.aborted) { $("#w-sec-st-" + i).textContent = "已停止（保留了已写内容）"; resolve(false); return; }
-        S.written[i] = box.innerText.trim();
-        S.done[i] = true;
-        $("#w-sec-st-" + i).textContent = "✔ 已完成（" + S.written[i].length + " 字）";
-        resolve(true);
-      }).catch(e => { finish(); $("#w-sec-st-" + i).textContent = "出错"; reject(e); });
-    });
+  /* ---------- 开始 ---------- */
+  function readDetail() {
+    const out = {};
+    DETAIL.forEach(k => { const v = ($("#w-" + k).value || "").trim(); if (v) out[k] = v; });
+    return out;
   }
-  function collectWritten() {
-    S.parsed.parts.forEach((p, i) => { const b = $("#w-sec-text-" + i); if (b) S.written[i] = b.innerText.trim(); });
+  async function start(text) {
+    text = (text || "").trim();
+    const detail = readDetail();
+    if (!text && !detail.title) { setStatus("#hero-status", "err", "先说说要写什么，或在“详细填写”里填上标题。"); return; }
+    if (!App.config.api_key) { setStatus("#hero-status", "err", "还没有填写密钥，请先到“设置”页填写。"); return; }
+    if (S.busy) return;
+    setStatus("#hero-status");
+    const files = takeAttach("hero");
+    resetState();
+    showChat(true);
+    const um = addMsg("user", text || "（按详细填写的要求写）");
+    if (files.length) um.bubble.insertAdjacentHTML("beforeend", "<div>" + files.map(a => `<span class="attach-chip">📎 ${esc(a.file)}</span>`).join(" ") + "</div>");
+    const m = addMsg("ai");
+    setBusy(true); S.stopped = false;
+    try {
+      let form = { doc_type: "其他", title: detail.title || "", occasion: "", speaker: "", date: "", word_count: 3000, requirements: "" };
+      if (text) {
+        stage(m, "正在理解你的需求……");
+        const d = await api("/api/chat/start", { body: { message: text } });
+        form = d.form;
+        if (d.note) m.extra.insertAdjacentHTML("beforeend", `<div class="tip">${esc(d.note)}</div>`);
+      }
+      Object.assign(form, detail);
+      form.titleLocked = !!detail.title;
+      form.materials = [detail.materials, ...files.map(a => a.text)].filter(Boolean).join("\n\n");
+      S.form = form;
+      renderChips();
+      await makeOutline(m);
+    } catch (e) { stage(m, ""); m.text.textContent = "出错了：" + e.message; }
+    finally { setBusy(false); }
   }
-  async function writeFrom(start) {
-    S.stopped = false; S.batch = true;
-    $("#w-stop").style.display = ""; $("#w-continue").style.display = "none";
-    const n = S.parsed.parts.length;
-    for (let i = start; i < n; i++) {
-      if (S.done[i]) continue;
-      $("#w-progress").textContent = `第 ${i + 1}/${n} 部分`;
-      let ok;
-      try { ok = await writeOne(i); }
-      catch (e) { setStatus("#w-status4", "err", e.message + "\n可以点“继续写剩下的部分”重试。"); ok = false; }
+  $("#hero-send").addEventListener("click", () => start($("#hero-input").value));
+  enterToSend($("#hero-input"), () => start($("#hero-input").value));
+
+  function resetState() {
+    Object.assign(S, { form: null, refs: [], docIds: [], refsLoaded: false, outline: "", parts: [], stage: "none", checkItems: [] });
+    $("#chat-msgs").innerHTML = "";
+    $("#doc-sections").innerHTML = "";
+    $("#doc-body").style.display = "none"; $("#doc-empty").style.display = "";
+    $("#check-list").innerHTML = ""; setStatus("#check-status"); setStatus("#doc-status");
+    $("#wr-chat").classList.add("solo");
+  }
+  $("#chat-new").addEventListener("click", () => {
+    if (S.busy) { toast("请先等当前步骤完成，或点“停止”"); return; }
+    if (S.stage === "written" && !confirm("开始新的写作？当前对话和右侧全文会清空，没导出的内容会丢失。")) return;
+    resetState(); showChat(false); $("#hero-input").value = ""; $("#hero-input").focus();
+  });
+
+  /* ---------- 提纲 ---------- */
+  async function makeOutline(m, instruction) {
+    if (!S.refs.length && !S.refsLoaded) {
+      stage(m, "正在范文库里找相似的稿子……");
+      const d = await api("/api/search", { body: S.form });
+      S.refs = d.results; S.docIds = S.refs.map(r => r.doc_id); S.refsLoaded = true;
+    }
+    stage(m, instruction ? "正在按你的意见修改提纲……" : "正在拟提纲，文字会陆续出现……");
+    const intro = document.createElement("div");
+    intro.textContent = instruction ? "提纲已按你的意见修改：\n" : `好的，我来写《${S.form.title}》。先拟一份提纲，你看看：\n`;
+    const body = document.createElement("div");
+    m.text.innerHTML = ""; m.text.append(intro, body);
+    let final = "";
+    const r = instruction
+      ? await stream("/api/outline/revise", { form: S.form, outline: S.outline, instruction, doc_ids: S.docIds },
+          o => { if (o.t) { body.textContent += o.t; scrollChat(); } if (o.done) final = o.text; })
+      : await stream("/api/outline", { form: S.form, doc_ids: S.docIds },
+          o => { if (o.t) { body.textContent += o.t; scrollChat(); } if (o.done) final = o.text; });
+    stage(m, "");
+    if (r.aborted) { m.extra.insertAdjacentHTML("beforeend", '<div class="tip">已停止。可以再说一遍要求，重新生成。</div>'); return; }
+    body.textContent = final;
+    S.outline = final;
+    const p = await api("/api/parse_outline", { body: { outline: final, form: S.form } });
+    S.parts = p.parts;
+    if (p.title && !S.form.titleLocked) S.form.title = p.title;
+    renderChips();
+    let extra = refsHtml();
+    if (!S.form.materials) extra += '<div class="tip">💡 还没有本单位的具体数据或案例。可以直接在下面输入框里补充，或点“＋添加素材”上传文件；不补充也能写，缺的地方会用【待补充】占位。</div>';
+    if (S.parts.length <= 2) extra += '<div class="tip">提纲里没有找到“一、”“二、”这样的一级标题，请说一下要怎么改，或点“重新生成提纲”。</div>';
+    extra += S.stage === "written"
+      ? '<button class="btn small" data-act="write">按新提纲重写全文</button>'
+      : '<button class="btn small" data-act="write">按这个提纲写全文</button>';
+    extra += '<button class="btn gray small" data-act="outline">重新生成提纲</button>';
+    m.extra.insertAdjacentHTML("beforeend", extra);
+    if (S.stage === "none") S.stage = "outline";
+    scrollChat();
+  }
+  function refsHtml() {
+    if (!S.refs.length) return '<div class="tip">范文库里还没有相似的稿子，这次不参考范文。建议到“范文库”导入本单位的历史材料。</div>';
+    return `<details><summary>参考了本单位 ${S.docIds.length} 篇范文（点开可去掉不合适的）</summary>` +
+      S.refs.map(r => `<label><input type="checkbox" data-ref="${r.doc_id}" ${S.docIds.includes(r.doc_id) ? "checked" : ""}>
+        ${esc(r.title)}（${r.year || "年份未知"}）${r.same_type ? "" : ' <span class="tag other">非同类</span>'}</label>`).join("") +
+      '<div class="hint">改动后，下次生成或重写时生效。</div></details>';
+  }
+  $("#chat-msgs").addEventListener("change", e => {
+    const id = e.target.dataset && e.target.dataset.ref;
+    if (!id) return;
+    S.docIds = $$("#chat-msgs input[data-ref]").filter(x => x.checked).map(x => +x.dataset.ref)
+      .filter((v, i, a) => a.indexOf(v) === i);
+  });
+  $("#chat-msgs").addEventListener("click", async e => {
+    const act = e.target.dataset && e.target.dataset.act;
+    if (!act) return;
+    if (S.busy) { toast("请先等当前步骤完成，或点“停止”"); return; }
+    if (act === "outline") { await guarded(async m => makeOutline(m)); }
+    if (act === "write") {
+      if (S.stage === "written" && !confirm("按提纲重写全文？右侧现有全文（包括你的手动修改）会被替换。")) return;
+      await guarded(async m => writeAll(m, e.target.dataset.instr || ""));
+    }
+  });
+  async function guarded(fn) {
+    const m = addMsg("ai");
+    setBusy(true); S.stopped = false;
+    try { await fn(m); }
+    catch (e) { stage(m, ""); m.text.textContent = (m.text.textContent ? m.text.textContent + "\n" : "") + "出错了：" + e.message; }
+    finally { setBusy(false); }
+  }
+
+  /* ---------- 写全文 ---------- */
+  function updateSubtitle() {
+    const sp = S.form && S.form.doc_type === "讲话稿";
+    $("#doc-subtitle").style.display = sp ? "" : "none";
+    if (sp && !$("#doc-subtitle").value && S.form.occasion)
+      $("#doc-subtitle").value = "——在" + S.form.occasion.split(/[，,]/)[0] + "上的讲话";
+  }
+  function buildDoc() {
+    $("#wr-chat").classList.remove("solo");
+    $("#doc-empty").style.display = "none"; $("#doc-body").style.display = "";
+    $("#doc-title").value = S.form.title || "";
+    updateSubtitle();
+    $("#doc-sections").innerHTML = S.parts.map((p, i) => `<div class="dsec" id="dsec-${i}">
+      <div class="dsec-bar"><span>${esc(p.name)}</span><span class="dsec-st" id="dsec-st-${i}">等待中</span><span class="flex"></span>
+        <button class="btn gray" data-rw="${i}">重写这段</button></div>
+      <div class="dsec-text" id="dsec-text-${i}" contenteditable="true" spellcheck="false"></div></div>`).join("");
+    setStatus("#check-status"); $("#check-list").innerHTML = "";
+  }
+  function blockText(i) { const b = $("#dsec-text-" + i); return b ? b.innerText.replace(/\n{2,}/g, "\n").trim() : ""; }
+  function allTexts() { return S.parts.map((_, i) => blockText(i)); }
+  function docText() { return allTexts().filter(Boolean).join("\n"); }
+
+  async function writeSection(i, instruction) {
+    const box = $("#dsec-text-" + i), st = $("#dsec-st-" + i), sec = $("#dsec-" + i);
+    const current = blockText(i);
+    sec.classList.add("busy"); st.textContent = instruction ? "正在按意见重写……" : "正在写……";
+    sec.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    box.textContent = "";
+    let final = null;
+    try {
+      const r = await stream("/api/section", { form: S.form, outline: S.outline, part_index: i, written: allTexts(),
+        doc_ids: S.docIds, instruction: instruction || "", current_text: current },
+        o => { if (o.t) box.textContent += o.t; if (o.done) final = o.text; });
+      if (r.aborted) { st.textContent = "已停止"; if (!box.textContent.trim()) box.textContent = current; return false; }
+      box.textContent = final;
+      st.textContent = "✔ " + final.length + " 字";
+      return true;
+    } catch (e) {
+      st.textContent = "出错"; if (!box.textContent.trim()) box.textContent = current;
+      throw e;
+    } finally { sec.classList.remove("busy"); }
+  }
+  async function writeAll(m, instruction) {
+    if (!S.parts.length) throw new Error("还没有提纲");
+    const keep = S.stage === "written";
+    if (!keep || !instruction) buildDoc();
+    stage(m, instruction ? "正在按意见重写全文……" : "开始写全文，右侧会一段一段出现……");
+    const n = S.parts.length;
+    for (let i = 0; i < n; i++) {
+      stage(m, `正在写第 ${i + 1}/${n} 部分：${S.parts[i].name}`);
+      const ok = await writeSection(i, instruction);
       if (!ok || S.stopped) {
-        S.batch = false;
-        $("#w-stop").style.display = "none"; $("#w-continue").style.display = "";
-        if (S.stopped) setStatus("#w-status4", "err", "已停止。可以点“继续写剩下的部分”。");
+        stage(m, "");
+        m.text.textContent = `已停止（写到第 ${i + 1} 部分）。可以说“继续写”或点下面的按钮。`;
+        m.extra.innerHTML = '<button class="btn small" data-act="write">从头重写全文</button>';
+        S.stage = "written";
         return;
       }
     }
-    $("#w-progress").textContent = "";
-    S.batch = false;
-    $("#w-stop").style.display = "none";
-    setStatus("#w-status4", "ok", "全部写完。正在合成全文并自动核对……");
-    $("#w-go-check").style.display = "";
-    goCheck();
+    S.stage = "written";
+    stage(m, "");
+    m.text.textContent = instruction ? "已按你的意见重写全文。" : "全文写好了，在右侧可以直接修改。正在自动核对……";
+    m.extra.innerHTML = '<div class="tip">想改哪里直接说，比如“第二部分多写点案例”“开头再简短些”“整体压到2500字”。也可以在右侧<b>选中一句话写批注</b>，只改那一处；或在某一段上点“重写这段”。</div>';
+    await runCheck();
+    m.text.textContent = instruction ? "已按你的意见重写全文，并重新核对。" : "全文写好了，已自动核对，结果在右侧下方。";
   }
-  $("#w-stop").addEventListener("click", () => { S.stopped = true; if (S.handle) S.handle.abort(); });
-  $("#w-continue").addEventListener("click", () => {
-    collectWritten();
-    const from = S.done.findIndex(t => !t);
-    writeFrom(from < 0 ? S.parsed.parts.length : from);
-  });
-  $("#w-sections").addEventListener("click", async e => {
-    const i = e.target.dataset.rewrite;
+  $("#doc-sections").addEventListener("click", e => {
+    const i = e.target.dataset && e.target.dataset.rw;
     if (i === undefined) return;
-    if (S.handle) { toast("请等当前部分写完，或先点“停止”"); return; }
-    try {
-      const ok = await writeOne(+i);
-      setStatus("#w-status4", ok ? "ok" : "err", ok ? "这部分已重写。" : "已停止。");
-      if (ok && $("#w-step5").style.display !== "none" &&
-          confirm("这部分已重写。要更新到下方全文编辑区吗？（会覆盖在编辑区里的手动修改）")) goCheck();
-    } catch (err) { setStatus("#w-status4", "err", err.message); }
+    const inp = $("#chat-input");
+    inp.value = `重写“${S.parts[+i].name}”：`;
+    inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length);
+    toast("在左下方写上要怎么改，然后发送；不写也行，直接发送就是重写");
   });
-  $("#w-go-check").addEventListener("click", goCheck);
 
-  /* ---- ⑤ 核对、编辑、导出 ---- */
-  function goCheck() {
-    collectWritten();
-    $("#w-final-title").value = S.parsed.title || S.form.title;
-    if (S.form.doc_type === "讲话稿" && !$("#w-subtitle").value && S.form.occasion)
-      $("#w-subtitle").value = "——在" + S.form.occasion.split(/[，,]/)[0] + "上的讲话";
-    renderEditor(S.written.filter(Boolean).join("\n"), []);
-    setStep(5);
-    runCheck();
-  }
-  function editorText() { return $("#w-editor").innerText.replace(/\n{2,}/g, "\n").trim(); }
-
-  function renderEditor(text, items) {
-    const ranges = [];
-    items.forEach((it, idx) => {
-      if (it.start == null) return;
-      if (ranges.some(r => it.start < r.end && it.end > r.start)) return;   // 重叠的只标一个
-      ranges.push({ start: it.start, end: it.end, idx, cls: { red: "outdated", yellow: "number", orange: "placeholder", blue: "verify" }[it.level] });
-    });
-    ranges.sort((a, b) => a.start - b.start);
-    let html = "", pos = 0;
-    for (const r of ranges) {
-      html += esc(text.slice(pos, r.start)) + `<mark class="${r.cls}" id="w-mark-${r.idx}" title="${esc(items[r.idx].message)}">` + esc(text.slice(r.start, r.end)) + "</mark>";
-      pos = r.end;
+  /* ---------- 对话 ---------- */
+  async function send() {
+    const inp = $("#chat-input");
+    const text = inp.value.trim();
+    const files = S.attach.chat;
+    if (!text && !files.length) return;
+    if (S.busy) { toast("请先等当前步骤完成，或点“停止”"); return; }
+    if (!S.form) return;
+    takeAttach("chat"); inp.value = "";
+    const um = addMsg("user", text);
+    if (files.length) {
+      um.bubble.insertAdjacentHTML("beforeend", "<div>" + files.map(a => `<span class="attach-chip">📎 ${esc(a.file)}</span>`).join(" ") + "</div>");
+      S.form.materials = [S.form.materials, ...files.map(a => a.text)].filter(Boolean).join("\n\n");
+      renderChips();
     }
-    html += esc(text.slice(pos));
-    $("#w-editor").innerHTML = html;
+    await guarded(async m => {
+      if (!text) { afterMaterial(m, files.map(a => "《" + a.file + "》").join("、")); return; }
+      if (/^继续写/.test(text) && S.stage === "written") {
+        const from = S.parts.findIndex((_, i) => !blockText(i));
+        if (from >= 0) {
+          for (let i = from; i < S.parts.length; i++) {
+            stage(m, `正在写第 ${i + 1}/${S.parts.length} 部分：${S.parts[i].name}`);
+            if (!(await writeSection(i)) || S.stopped) { stage(m, ""); m.text.textContent = "已停止。"; return; }
+          }
+          stage(m, ""); m.text.textContent = "剩下的部分写好了，正在核对……"; await runCheck(); m.text.textContent = "剩下的部分写好了，已重新核对。";
+          return;
+        }
+      }
+      stage(m, "正在理解你的意思……");
+      const r = await api("/api/chat/route", { body: { message: text, stage: S.stage, parts: S.parts.map(p => p.name) } });
+      if (r.action === "revise_outline") return makeOutline(m, r.instruction || text);
+      if (r.action === "add_material") {
+        S.form.materials = [S.form.materials, text].filter(Boolean).join("\n\n"); renderChips();
+        stage(m, ""); return afterMaterial(m, "这些内容");
+      }
+      if (r.action === "rewrite_part") {
+        const i = r.part_index;
+        stage(m, `正在按意见重写“${S.parts[i].name}”……`);
+        const ok = await writeSection(i, r.instruction || text);
+        stage(m, "");
+        m.text.textContent = ok ? `已重写“${S.parts[i].name}”。` : "已停止。";
+        if (ok) await runCheck();
+        return;
+      }
+      if (r.action === "rewrite_all") return writeAll(m, r.instruction || text);
+      // chat
+      stage(m, "");
+      let final = "";
+      const res = await stream("/api/chat/reply", { form: S.form, outline: S.outline, message: text },
+        o => { if (o.t) { m.text.textContent += o.t; scrollChat(); } if (o.done) final = o.text; });
+      if (!res.aborted && final) m.text.textContent = final;
+    });
+  }
+  function afterMaterial(m, what) {
+    if (S.stage === "written") {
+      m.text.textContent = `已把${what}加入素材。要用新素材重写哪部分？直接说，比如“用新素材重写第一部分”；也可以点下面的按钮。`;
+      m.extra.innerHTML = '<button class="btn small" data-act="write" data-instr="请充分使用新补充的素材">用新素材重写全文</button>';
+    } else {
+      m.text.textContent = `已把${what}加入素材，写全文时会用上。`;
+      m.extra.innerHTML = '<button class="btn small" data-act="outline">结合新素材重新生成提纲</button>' +
+        (S.outline ? '<button class="btn gray small" data-act="write">直接按现有提纲写全文</button>' : "");
+    }
+  }
+  $("#chat-send").addEventListener("click", send);
+  enterToSend($("#chat-input"), send);
+  function enterToSend(el, fn) {
+    el.addEventListener("keydown", e => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); fn(); }
+    });
   }
 
+  /* ---------- 批注修改：选中文字 → 写意见 → 只改这一处 ---------- */
+  const QUICK = ["更精炼", "更具体", "换个说法", "语气更严肃", "更有感染力", "补充数据占位"];
+  $("#sel-quick").innerHTML = QUICK.map(q => `<button data-q="${q}">${q}</button>`).join("");
+  let SEL = null;
+  function clearSelHL() { if (window.CSS && CSS.highlights) CSS.highlights.delete("xcl-sel"); }
+  function hidePop() {
+    if (SEL && SEL.handle) SEL.handle.abort();
+    SEL = null; $("#sel-pop").style.display = "none"; clearSelHL();
+  }
+  $("#doc-sections").addEventListener("mouseup", () => setTimeout(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    const node = range.commonAncestorContainer;
+    const block = (node.nodeType === 1 ? node : node.parentElement).closest(".dsec-text");
+    if (!block) { toast("一次只能选同一段落里的文字"); return; }
+    if (S.busy) { toast("请先等当前步骤完成"); return; }
+    const pre = document.createRange();
+    pre.selectNodeContents(block); pre.setEnd(range.startContainer, range.startOffset);
+    const s = pre.toString().length, text = range.toString();
+    if (text.trim().length < 2) return;
+    const i = +block.id.replace("dsec-text-", "");
+    SEL = { i, s, e: s + text.length, text, orig: block.textContent, instruction: "" };
+    if (window.CSS && CSS.highlights && window.Highlight) CSS.highlights.set("xcl-sel", new Highlight(range.cloneRange()));
+    const pop = $("#sel-pop");
+    $("#sel-quote").textContent = text.length > 90 ? text.slice(0, 90) + "……" : text;
+    $("#sel-input").value = ""; $("#sel-result").style.display = "none"; setStatus("#sel-status");
+    pop.style.display = "";
+    const r = range.getBoundingClientRect(), h = pop.offsetHeight, w = pop.offsetWidth;
+    let top = r.bottom + 8;
+    if (top + h > window.innerHeight - 10) top = Math.max(10, r.top - h - 8);
+    pop.style.top = top + "px";
+    pop.style.left = Math.min(Math.max(10, r.left), window.innerWidth - w - 10) + "px";
+    $("#sel-input").focus();
+  }, 0));
+  async function reviseSel(instruction) {
+    if (!SEL) return;
+    SEL.instruction = instruction;
+    $("#sel-result").style.display = ""; $("#sel-new").textContent = "";
+    setStatus("#sel-status", "info", "正在修改……");
+    let final = "";
+    SEL.handle = streamApi("/api/revise_selection", { form: S.form, part_text: SEL.orig, selected: SEL.text, instruction },
+      o => { if (o.t) $("#sel-new").textContent += o.t; if (o.done) final = o.text; });
+    try {
+      const r = await SEL.handle.promise;
+      if (!SEL) return;
+      SEL.handle = null;
+      if (r.aborted) return;
+      $("#sel-new").textContent = final; SEL.result = final;
+      setStatus("#sel-status");
+    } catch (e) { if (SEL) { SEL.handle = null; setStatus("#sel-status", "err", e.message); } }
+  }
+  $("#sel-go").addEventListener("click", () => reviseSel($("#sel-input").value.trim()));
+  $("#sel-input").addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); reviseSel($("#sel-input").value.trim()); }
+    if (e.key === "Escape") hidePop();
+  });
+  $("#sel-quick").addEventListener("click", e => { if (e.target.dataset.q) { $("#sel-input").value = e.target.dataset.q; reviseSel(e.target.dataset.q); } });
+  $("#sel-again").addEventListener("click", () => { $("#sel-result").style.display = "none"; $("#sel-input").select(); $("#sel-input").focus(); });
+  $("#sel-cancel2").addEventListener("click", hidePop);
+  $("#sel-close").addEventListener("click", hidePop);
+  document.addEventListener("mousedown", e => {
+    if (SEL && !e.target.closest("#sel-pop") && !e.target.closest(".dsec-text")) hidePop();
+  });
+  $("#sel-accept").addEventListener("click", () => {
+    if (!SEL || SEL.result == null) return;
+    const block = $("#dsec-text-" + SEL.i), cur = block.textContent;
+    let s = SEL.s;
+    if (cur.slice(SEL.s, SEL.e) !== SEL.text) {
+      s = cur.indexOf(SEL.text);
+      if (s < 0) { setStatus("#sel-status", "err", "这段原文已经变动，请重新选中要改的文字。"); return; }
+    }
+    block.textContent = cur.slice(0, s) + SEL.result + cur.slice(s + SEL.text.length);
+    const short = SEL.text.length > 40 ? SEL.text.slice(0, 40) + "……" : SEL.text;
+    addMsg("user", `批注「${short}」：${SEL.instruction || "润色"}`);
+    addMsg("ai", `已按批注修改“${S.parts[SEL.i].name}”里的这一处。`);
+    setStatus("#check-status", "info", "全文有修改，核对结果可能已过时，可点“重新核对”。");
+    $("#check-status").querySelector(".spinner") && $("#check-status").querySelector(".spinner").remove();
+    hidePop();
+    toast("已采用修改");
+  });
+
+  /* ---------- 核对、导出、复制、定稿 ---------- */
+  function renderMarks(items) {
+    const cls = { red: "outdated", yellow: "number", orange: "placeholder", blue: "verify" };
+    let offset = 0;
+    const used = [];
+    S.parts.forEach((_, bi) => {
+      const t = blockText(bi);
+      if (!t) return;
+      const start = offset, end = offset + t.length;
+      const ranges = [];
+      items.forEach((it, idx) => {
+        if (it.start == null || it.start < start || it.end > end) return;
+        if (used.some(r => it.start < r.end && it.end > r.start)) return;
+        used.push(it); ranges.push({ s: it.start - start, e: it.end - start, idx, c: cls[it.level] });
+      });
+      ranges.sort((a, b) => a.s - b.s);
+      let html = "", pos = 0;
+      for (const r of ranges) {
+        html += esc(t.slice(pos, r.s)) + `<mark class="${r.c}" id="mk-${r.idx}" title="${esc(items[r.idx].message)}">${esc(t.slice(r.s, r.e))}</mark>`;
+        pos = r.e;
+      }
+      $("#dsec-text-" + bi).innerHTML = html + esc(t.slice(pos));
+      offset = end + 1;
+    });
+  }
   async function runCheck() {
-    const text = editorText();
-    if (!text) { setStatus("#w-check-status", "err", "全文是空的。"); return; }
-    setStatus("#w-check-status", "info", "正在核对（本地比对提法和数字，并请模型列出需核实的表述）……");
-    $("#w-check-list").innerHTML = "";
+    const text = docText();
+    if (!text) return;
+    setStatus("#check-status", "info", "正在核对（比对提法库、标出数字日期，并请模型列出需人工核实的表述）……");
+    $("#check-list").innerHTML = "";
     try {
       const d = await api("/api/check", { body: { text } });
       S.checkItems = d.items;
-      renderEditor(text, d.items);
+      renderMarks(d.items);
       const s = d.summary;
-      setStatus("#w-check-status", d.note ? "err" : "ok",
-        (d.note ? d.note + "\n" : "") + `过时提法 ${s.outdated} 处，待补充/待核实引用 ${s.placeholder} 处，需人工核实 ${s.verify} 处，数字日期 ${s.number} 处。`);
-      $("#w-check-list").innerHTML = d.items.map((it, i) => `<div class="check-item ${it.level}" data-i="${i}">
+      setStatus("#check-status", d.note ? "err" : "ok", (d.note ? d.note + "\n" : "") +
+        `过时提法 ${s.outdated} 处，待补充/待核实引用 ${s.placeholder} 处，需人工核实 ${s.verify} 处，数字日期 ${s.number} 处。`);
+      $("#check-list").innerHTML = d.items.map((it, i) => `<div class="check-item ${it.level}" data-i="${i}">
         <b>${esc(it.text)}</b><div class="hint">${esc(it.message)}${it.start == null ? "（原文中未找到）" : ""}</div></div>`).join("")
         || '<div class="hint">没有发现问题。仍请人工通读审定。</div>';
-    } catch (e) { setStatus("#w-check-status", "err", e.message); }
+    } catch (e) { setStatus("#check-status", "err", e.message); }
   }
-  $("#w-check-list").addEventListener("click", e => {
+  $("#check-list").addEventListener("click", e => {
     const el = e.target.closest(".check-item");
     if (!el) return;
-    const m = $("#w-mark-" + el.dataset.i);
-    if (!m) { toast("原文已修改或未找到，请点“重新核对”"); return; }
-    m.scrollIntoView({ behavior: "smooth", block: "center" });
-    m.classList.add("flash"); setTimeout(() => m.classList.remove("flash"), 1500);
+    const mk = $("#mk-" + el.dataset.i);
+    if (!mk) { toast("原文已修改或未找到，请点“重新核对”"); return; }
+    mk.scrollIntoView({ behavior: "smooth", block: "center" });
+    mk.classList.add("flash"); setTimeout(() => mk.classList.remove("flash"), 1500);
   });
-  $("#w-recheck").addEventListener("click", runCheck);
-
-  $("#w-copy").addEventListener("click", async () => {
-    const text = [$("#w-final-title").value, editorText()].filter(Boolean).join("\n");
+  $("#doc-recheck").addEventListener("click", runCheck);
+  $("#doc-copy").addEventListener("click", async () => {
+    const text = [$("#doc-title").value, docText()].filter(Boolean).join("\n");
     try { await navigator.clipboard.writeText(text); }
     catch (e) {
       const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta);
@@ -415,30 +736,38 @@ App.pages.write = (() => {
     }
     toast("已复制全文");
   });
-  $("#w-export").addEventListener("click", async () => {
-    setStatus("#w-status5", "info", "正在生成 Word 文件……");
+  $("#doc-export").addEventListener("click", async () => {
+    setStatus("#doc-status", "info", "正在生成 Word 文件……");
     try {
-      const resp = await api("/api/export_docx", { body: { title: $("#w-final-title").value, text: editorText(),
-        doc_type: S.form.doc_type, subtitle: S.form.doc_type === "讲话稿" ? $("#w-subtitle").value : "",
-        speaker: S.form.speaker, date: S.form.date } });
-      const blob = await resp.blob();
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = ($("#w-final-title").value.replace(/[\\/:*?"<>|\n]/g, "").slice(0, 60) || "材料") + ".docx";
-      document.body.appendChild(a); a.click(); a.remove();
-      setStatus("#w-status5", "ok", "Word 已生成，在浏览器的“下载”里。黄色高亮的是待补充和待核实的地方。");
-    } catch (e) { setStatus("#w-status5", "err", e.message); }
+      const sp = S.form.doc_type === "讲话稿";
+      const resp = await api("/api/export_docx", { body: { title: $("#doc-title").value, text: docText(),
+        doc_type: S.form.doc_type, subtitle: sp ? $("#doc-subtitle").value : "", speaker: S.form.speaker || "", date: S.form.date || "" } });
+      const name = ($("#doc-title").value.replace(/[\\/:*?"<>|\n]/g, "").slice(0, 60) || "材料") + ".docx";
+      const msg = await saveBlob(await resp.blob(), name);
+      setStatus("#doc-status", "ok", msg + (msg.startsWith("已取消") ? "" : "\n黄色高亮的是待补充和待核实的地方。"));
+    } catch (e) { setStatus("#doc-status", "err", e.message); }
   });
-
-  App.writeState = S;
-  App.writeEditorText = editorText;
+  $("#doc-finalize").addEventListener("click", async () => {
+    if (!confirm("确认这是人工审定后的定稿吗？存入后会作为“定稿”进入范文库，供以后参考。")) return;
+    setStatus("#doc-status", "info", "正在存入范文库……");
+    try {
+      const d = await api("/api/finalize", { body: { form: S.form, outline: S.outline, title: $("#doc-title").value, text: docText() } });
+      setStatus("#doc-status", "ok", d.created ? "已存为定稿入库，可在“范文库”里看到。" : "范文库里已有相同内容，已标记为定稿并记录本次写作。");
+    } catch (e) { setStatus("#doc-status", "err", e.message); }
+  });
 
   return {
     onShow() {
       const cur = $("#w-doc_type").value;
-      $("#w-doc_type").innerHTML = docTypeOptions(cur || "讲话稿");
-      toggleSpeech();
+      $("#w-doc_type").innerHTML = docTypeOptions(cur, '<option value="">自动识别</option>');
+      $("#hero-examples").innerHTML = EXAMPLES.map(x => `<button>${esc(x)}</button>`).join("");
+      $$("#hero-examples button").forEach(b => b.addEventListener("click", () => {
+        $("#hero-input").value = b.textContent; $("#hero-input").focus();
+      }));
+      document.querySelector("main").classList.toggle("wide", S.chatOn);
+      if (!S.chatOn) setTimeout(() => $("#hero-input").focus(), 50);
     },
+    onHide() { document.querySelector("main").classList.remove("wide"); },
   };
 })();
 
@@ -653,34 +982,90 @@ App.pages.terms = (() => {
   return { onShow: load };
 })();
 
-/* ---- 定稿回库（写材料页 ⑤） ---- */
-$("#w-finalize").addEventListener("click", async () => {
-  const S = App.writeState;
-  if (!confirm("确认这是人工审定后的定稿吗？存入后会作为“定稿”进入范文库，供以后参考。")) return;
-  setStatus("#w-status5", "info", "正在存入范文库……");
-  try {
-    const d = await api("/api/finalize", { body: { form: S.form, outline: S.outline,
-      title: $("#w-final-title").value, text: App.writeEditorText() } });
-    setStatus("#w-status5", "ok", d.created ? "已存为定稿入库，可在“范文库”里看到。" : "范文库里已有相同内容，已标记为定稿并记录本次写作。");
-  } catch (e) { setStatus("#w-status5", "err", e.message); }
-});
-
 /* ---- 导出训练数据（范文库页） ---- */
 async function downloadFrom(path, filename, statusEl) {
   try {
     const resp = await api(path);
-    const blob = await resp.blob();
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = filename;
-    document.body.appendChild(a); a.click(); a.remove();
-    setStatus(statusEl, "ok", "已导出，在浏览器的“下载”里。");
+    setStatus(statusEl, "ok", await saveBlob(await resp.blob(), filename));
   } catch (e) { setStatus(statusEl, "err", e.message); }
 }
+
+/* ============ 版本与更新 ============ */
+App.update = (() => {
+  let info = null, timer = null;
+  const fmtMB = n => (n / 1048576).toFixed(1) + " MB";
+  async function check(quiet) {
+    if (!quiet) setStatus("#upd-status", "info", "正在连接 GitHub 检查更新……");
+    let d;
+    try { d = await api("/api/update/check"); } catch (e) { if (!quiet) setStatus("#upd-status", "err", e.message); return null; }
+    info = d;
+    if (!d.ok) { if (!quiet) setStatus("#upd-status", "err", d.message); return d; }
+    if (!d.has_update) { if (!quiet) setStatus("#upd-status", "ok", d.message); $("#upd-box").style.display = "none"; return d; }
+    const r = d.release;
+    setStatus("#upd-status", "ok", `发现新版本 ${r.tag}（安装包 ${fmtMB(r.asset.size)}）` +
+      (d.can_apply ? "" : "\n当前是源码运行，不能自动安装，请用 git pull 更新。"));
+    $("#upd-notes").textContent = r.notes ? "更新内容：\n" + r.notes : "";
+    $("#upd-box").style.display = "";
+    $("#upd-go").style.display = d.can_apply ? "" : "none";
+    $("#update-banner").innerHTML = `发现新版本 ${esc(r.tag)}<a id="upd-banner-go">去更新</a>`;
+    $("#update-banner").style.display = "";
+    return d;
+  }
+  async function poll() {
+    const s = await api("/api/update/status");
+    if (s.total) {
+      $("#upd-bar").style.display = "";
+      $("#upd-bar-in").style.width = Math.min(100, s.done / s.total * 100).toFixed(1) + "%";
+    }
+    if (s.phase === "downloading") { setStatus("#upd-status", "info", `正在下载 ${fmtMB(s.done)} / ${fmtMB(s.total || 0)}`); return; }
+    clearInterval(timer); timer = null;
+    if (s.phase === "error") { setStatus("#upd-status", "err", s.message); $("#upd-go").disabled = false; return; }
+    if (s.phase === "ready") {
+      if (!confirm("新版本已下载。现在安装吗？程序会关闭并自动重新打开（范文库、设置等数据不受影响）。没导出的内容请先导出。")) {
+        setStatus("#upd-status", "ok", "已下载，点“下载并安装”可随时安装。"); $("#upd-go").disabled = false; return;
+      }
+      try {
+        const r = await api("/api/update/apply", { body: {} });
+        setStatus("#upd-status", "info", r.message);
+      } catch (e) { setStatus("#upd-status", "err", e.message); $("#upd-go").disabled = false; }
+    }
+  }
+  $("#upd-check").addEventListener("click", () => check(false));
+  $("#upd-go").addEventListener("click", async () => {
+    $("#upd-go").disabled = true;
+    try {
+      const st = await api("/api/update/status");
+      if (st.phase !== "ready") await api("/api/update/download", { body: {} });
+      timer = setInterval(() => poll().catch(e => { clearInterval(timer); setStatus("#upd-status", "err", e.message); }), 700);
+    } catch (e) { setStatus("#upd-status", "err", e.message); $("#upd-go").disabled = false; }
+  });
+  document.addEventListener("click", e => { if (e.target.id === "upd-banner-go") showPage("settings"); });
+  $("#upd-auto").addEventListener("change", () => localStorage.setItem("xcl-upd-auto", $("#upd-auto").checked ? "1" : "0"));
+  return {
+    init(cfgResp) {
+      $("#upd-current").textContent = cfgResp.version;
+      $("#upd-auto").checked = localStorage.getItem("xcl-upd-auto") !== "0";
+      const today = new Date().toISOString().slice(0, 10);
+      if ($("#upd-auto").checked && localStorage.getItem("xcl-upd-last") !== today) {
+        localStorage.setItem("xcl-upd-last", today);
+        setTimeout(() => check(true), 3000);
+      }
+    },
+  };
+})();
+
+/* ============ 退出（浏览器模式） ============ */
+$("#btn-quit").addEventListener("click", async () => {
+  if (!confirm("确定退出写材料助手吗？没导出的内容会丢失。")) return;
+  try { await api("/api/quit", { body: {} }); } catch (e) {}
+  document.body.innerHTML = '<div style="padding:60px;text-align:center;font-size:20px">写材料助手已退出，可以关闭这个页面了。</div>';
+});
 
 /* ============ 启动 ============ */
 (async () => {
   try {
     const d = await App.pages.settings.load();
+    App.update.init(d);
     showPage(d.has_key ? "write" : "settings");
   } catch (e) {
     document.querySelector("main").innerHTML = '<div class="card danger-box">' + esc(e.message) + "</div>";

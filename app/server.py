@@ -2,13 +2,14 @@
 import sqlite3
 import threading
 import urllib.parse
-import webbrowser
 
-from . import checker, config, docx_export, generations, library, search, stylecard, terms, writer
+from . import chat, checker, config, paths, splitter, updater, docx_export, generations, library, search, stylecard, terms, writer
 from .llm import LLMClient, LLMError
 from .web import HTTPError, Response, Router, Stream, make_server
 
 router = Router()
+RUN_MODE = "server"        # app / browser / server，由 desktop.run 设置
+on_quit = None             # 浏览器模式下“退出程序”时调用
 
 
 def client(cfg=None):
@@ -24,6 +25,7 @@ def llm_error(e):
 def get_config(req):
     cfg = config.load()
     return {"config": cfg, "has_key": config.has_key(cfg), "presets": config.PRESETS,
+            "run_mode": RUN_MODE, "data_dir": paths.data_dir(), "version": updater.__version__,
             "defaults": config.DEFAULTS}
 
 
@@ -115,6 +117,71 @@ def outline(req):
     return Stream(_guard(writer.stream_outline(cfg, d.get("form") or {}, d.get("doc_ids") or [])))
 
 
+@router.route("POST", "/api/chat/start")
+def chat_start(req):
+    """一句话需求 → 写作要求（材料类型、标题、场合、字数……）。"""
+    d = req.json()
+    msg = (d.get("message") or "").strip()
+    if not msg:
+        raise HTTPError(400, "请先说说要写什么")
+    cfg = config.load()
+    _need_key(cfg)
+    form, note = chat.parse_intent(msg, cfg)
+    return {"form": form, "note": note}
+
+
+@router.route("POST", "/api/chat/route")
+def chat_route(req):
+    d = req.json()
+    msg = (d.get("message") or "").strip()
+    if not msg:
+        raise HTTPError(400, "消息是空的")
+    return chat.route(msg, d.get("stage") or "outline", d.get("parts") or [], config.load())
+
+
+@router.route("POST", "/api/outline/revise")
+def outline_revise(req):
+    d = req.json()
+    cfg = config.load()
+    _need_key(cfg)
+    return Stream(_guard(chat.stream_revise_outline(cfg, d.get("form") or {}, d.get("outline") or "",
+                                                    d.get("instruction") or "", d.get("doc_ids") or [])))
+
+
+@router.route("POST", "/api/revise_selection")
+def revise_selection(req):
+    d = req.json()
+    if not (d.get("selected") or "").strip():
+        raise HTTPError(400, "请先选中要修改的文字")
+    cfg = config.load()
+    _need_key(cfg)
+    return Stream(_guard(chat.stream_revise_selection(cfg, d.get("form") or {}, d.get("part_text") or "",
+                                                      d.get("selected") or "", d.get("instruction") or "")))
+
+
+@router.route("POST", "/api/chat/reply")
+def chat_reply(req):
+    d = req.json()
+    cfg = config.load()
+    _need_key(cfg)
+    return Stream(_guard(chat.stream_reply(cfg, d.get("form") or {}, d.get("outline") or "",
+                                           d.get("message") or "")))
+
+
+@router.route("POST", "/api/extract_text")
+def extract_text(req):
+    """添加素材：从上传的 docx/pdf/txt 里取出文字（不入库）。"""
+    name = req.header("X-Filename", "素材.txt")
+    try:
+        text = library.extract_text(name, req.body or b"")
+    except library.ImportProblem as e:
+        raise HTTPError(400, f"{name}：{e}") from None
+    text = "\n".join(splitter.normalize_lines(text))
+    if not text:
+        raise HTTPError(400, f"{name}：没有读到文字")
+    return {"file": name, "text": text, "chars": len(text)}
+
+
 @router.route("POST", "/api/parse_outline")
 def parse_outline(req):
     d = req.json()
@@ -132,7 +199,8 @@ def section(req):
     if not 0 <= idx < len(parts):
         raise HTTPError(400, "提纲里没有这一部分，请重新解析提纲")
     return Stream(_guard(writer.stream_section(cfg, d.get("form") or {}, outline_text, idx,
-                                               d.get("written") or [], d.get("doc_ids") or [])))
+                                               d.get("written") or [], d.get("doc_ids") or [],
+                                               d.get("instruction") or "", d.get("current_text") or "")))
 
 
 @router.route("POST", "/api/check")
@@ -242,16 +310,35 @@ def create_server(port=8765):
     return make_server(router, port)
 
 
-def main(open_browser=True, port=8765):
-    httpd = create_server(port)
-    url = f"http://127.0.0.1:{httpd.server_address[1]}/"
-    print("写材料助手已启动：" + url, flush=True)
-    print("请不要关闭这个窗口；关闭窗口即退出程序。", flush=True)
-    if open_browser:
-        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+@router.route("POST", "/api/quit")
+def quit_app(req):
+    if on_quit:
+        threading.Timer(0.3, on_quit).start()
+    return {"ok": True}
+
+
+# ---------------- 在线更新 ----------------
+@router.route("GET", "/api/update/check")
+def update_check(req):
+    return updater.check()
+
+
+@router.route("POST", "/api/update/download")
+def update_download(req):
     try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        httpd.server_close()
+        return updater.start_download()
+    except ValueError as e:
+        raise HTTPError(400, str(e)) from None
+
+
+@router.route("GET", "/api/update/status")
+def update_status(req):
+    return updater.status()
+
+
+@router.route("POST", "/api/update/apply")
+def update_apply(req):
+    try:
+        return updater.apply()
+    except ValueError as e:
+        raise HTTPError(400, str(e)) from None

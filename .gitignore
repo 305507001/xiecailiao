@@ -8,3 +8,5 @@ tests/output/
 交付/
 dist-mac/
 build-mac/
+app/_update_token.py
+.DS_Store

@@ -1,0 +1,103 @@
+# 发版：改 app/version.py → 提交 → git tag -a v1.0.1 -m "更新内容" → git push origin v1.0.1
+# 自动打包 Mac 和 Windows，生成 SHA256SUMS.txt，创建 GitHub Release；程序里的“检查更新”就能看到。
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check tag matches version
+        run: |
+          V=$(python3 -c "import re;print(re.search(r'__version__ = \"(.+?)\"', open('app/version.py').read()).group(1))")
+          [ "v$V" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != version v$V"; exit 1; }
+      - name: Optional update token (private repo)
+        env:
+          TOKEN: ${{ secrets.XCL_UPDATE_TOKEN }}
+        run: if [ -n "$TOKEN" ]; then printf 'TOKEN = "%s"\n' "$TOKEN" > app/_update_token.py; fi
+      - name: Build .app
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r requirements.txt pyinstaller
+          .venv/bin/python -W ignore -m unittest discover -s tests -t .
+          ./打包mac.sh
+          ditto -c -k --norsrc --noextattr --keepParent "dist-mac/写材料助手.app" xiecailiao-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: xiecailiao-mac.zip
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Optional update token (private repo)
+        env:
+          TOKEN: ${{ secrets.XCL_UPDATE_TOKEN }}
+        run: if ($env:TOKEN) { "TOKEN = `"$env:TOKEN`"" | Out-File -Encoding utf8 app\_update_token.py }
+      - name: Build exe
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install --upgrade pip
+          .venv\Scripts\python.exe -m pip install -r requirements.txt
+          "ok" | Out-File -Encoding ascii .venv\installed.ok
+          .venv\Scripts\python.exe -W ignore -m unittest discover -s tests -t .
+          cmd /c "打包exe.bat <nul"
+          if ($LASTEXITCODE -ne 0) { throw "打包exe.bat failed" }
+      - name: Window selftest
+        run: |
+          $exe = Get-ChildItem dist -Recurse -Filter *.exe | Select-Object -First 1
+          $st = Start-Process -FilePath $exe.FullName -ArgumentList "--selftest" -PassThru
+          if (-not $st.WaitForExit(90000)) { Stop-Process -Id $st.Id -Force; throw "selftest timed out" }
+          if ($st.ExitCode -ne 0) { throw "window selftest failed: exit $($st.ExitCode)" }
+          Get-ChildItem dist -Recurse -Directory -Filter data | Remove-Item -Recurse -Force
+      - name: Zip (UTF-8 file names)
+        run: |
+          .venv\Scripts\python.exe -c "import os,zipfile; z=zipfile.ZipFile('xiecailiao-windows.zip','w',zipfile.ZIP_DEFLATED); [z.write(os.path.join(r,f), os.path.relpath(os.path.join(r,f),'dist')) for r,_,fs in os.walk('dist') for f in fs]; z.close()"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: xiecailiao-windows.zip
+
+  release:
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          sha256sum xiecailiao-mac.zip xiecailiao-windows.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.txt
+          [ -s notes.txt ] || echo "写材料助手 $GITHUB_REF_NAME" > notes.txt
+          gh release create "$GITHUB_REF_NAME" xiecailiao-mac.zip xiecailiao-windows.zip SHA256SUMS.txt \
+            --title "写材料助手 $GITHUB_REF_NAME" --notes-file notes.txt

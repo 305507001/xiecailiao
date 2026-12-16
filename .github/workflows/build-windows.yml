@@ -57,6 +57,12 @@ jobs:
           if ($r.StatusCode -ne 200 -or $r.RawContentLength -lt 10000) { throw "docx export failed" }
           Stop-Process -Id $p.Id -Force
           Start-Sleep 2
+          # 独立窗口自检：真的打开一个 WebView2 窗口，网页加载成功后关闭
+          $st = Start-Process -FilePath $exe.FullName -ArgumentList "--selftest" -PassThru
+          if (-not $st.WaitForExit(90000)) { Stop-Process -Id $st.Id -Force; throw "selftest timed out" }
+          Get-ChildItem dist -Recurse -Filter log.txt | ForEach-Object { Get-Content $_.FullName }
+          if ($st.ExitCode -ne 0) { throw "window selftest failed: exit $($st.ExitCode)" }
+          Write-Host "window selftest OK"
           # 运行时生成的 data 目录不能进成品
           Get-ChildItem dist -Recurse -Directory -Filter data | Remove-Item -Recurse -Force
           if (Get-ChildItem dist -Recurse -Filter config.json) { throw "config.json must not be shipped" }

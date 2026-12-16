@@ -8,6 +8,7 @@
 </head>
 <body>
 <div class="notice-bar">AI 生成内容为初稿，数据、提法、引用须人工核实后使用。</div>
+<div class="update-bar" id="update-banner" style="display:none"></div>
 <header class="top">
   <h1>写材料助手</h1>
   <nav class="tabs">
@@ -17,81 +18,105 @@
     <button data-page="terms">提法库</button>
     <button data-page="settings">设置</button>
   </nav>
+  <span style="flex:1"></span>
+  <button class="btn secondary small" id="btn-quit" style="display:none;border-color:#fff">退出程序</button>
 </header>
 <main>
   <section class="page" id="page-write">
-    <div class="steps" id="w-steps"><span>① 填表</span><span>② 找范文</span><span>③ 出提纲</span><span>④ 分段写</span><span>⑤ 核对与导出</span></div>
-
-    <div class="card" id="w-step1">
-      <h2>① 填写材料要求</h2>
-      <div class="form-row"><label>材料类型</label><div class="field"><select id="w-doc_type" style="width:auto"></select></div></div>
-      <div class="form-row"><label>标题或主题</label><div class="field"><input type="text" id="w-title" placeholder="如：在全局警示教育大会上的讲话"></div></div>
-      <div class="form-row"><label>场合与对象</label><div class="field"><input type="text" id="w-occasion" placeholder="如：全局警示教育大会，全体干部"></div></div>
-      <div class="form-row" id="w-speaker-row"><label>讲话人</label><div class="field inline">
-        <input type="text" id="w-speaker" placeholder="如：局党组书记、局长 王某某">
-        <input type="text" id="w-date" placeholder="日期，如 2026年1月5日" style="width:220px"></div></div>
-      <div class="form-row"><label>目标字数</label><div class="field"><input type="number" id="w-word_count" value="3000" min="300" step="100" style="width:140px"> 字</div></div>
-      <div class="form-row"><label>要点与素材</label><div class="field"><textarea id="w-materials" rows="9" placeholder="本单位的数据、事例、做法，越具体越好。没写到的数据，初稿里会用【待补充】占位，不会编造。"></textarea></div></div>
-      <div class="form-row"><label>上级精神或会议要求</label><div class="field"><textarea id="w-requirements" rows="3" placeholder="（可选）"></textarea></div></div>
-      <button class="btn" id="w-go-search">下一步：查找参考范文</button>
-      <div class="status" id="w-status1"></div>
+    <!-- 首页：一句话开始 -->
+    <div id="wr-hero" class="hero">
+      <h2 class="hero-title">今天要写什么材料？</h2>
+      <div class="hero-sub">说一句话就能开始，比如场合、对象、大概多少字。本单位的数据和案例可以现在加，也可以稍后在对话里补充。</div>
+      <div class="composer big">
+        <div class="attach-list" id="hero-attach"></div>
+        <textarea id="hero-input" rows="3" placeholder="例如：我要写集体廉政谈话暨警示教育大会上的讲话稿，面向全局干部，3000字左右"></textarea>
+        <div class="composer-bar">
+          <button class="btn gray small" data-attach="hero" title="添加素材：docx、pdf、txt">＋ 添加素材</button>
+          <span class="flex"></span>
+          <span class="hint">Enter 发送，Shift+Enter 换行</span>
+          <button class="btn" id="hero-send">开始写</button>
+        </div>
+      </div>
+      <div class="examples" id="hero-examples"></div>
+      <div class="status" id="hero-status"></div>
+      <details class="detail-form" id="hero-detail">
+        <summary>详细填写（可选，填了的以这里为准）</summary>
+        <div class="form-row"><label>材料类型</label><div class="field"><select id="w-doc_type" style="width:auto"></select></div></div>
+        <div class="form-row"><label>标题或主题</label><div class="field"><input type="text" id="w-title" placeholder="如：在全局警示教育大会上的讲话"></div></div>
+        <div class="form-row"><label>场合与对象</label><div class="field"><input type="text" id="w-occasion" placeholder="如：全局警示教育大会，全体干部"></div></div>
+        <div class="form-row"><label>讲话人</label><div class="field inline">
+          <input type="text" id="w-speaker" placeholder="讲话稿用，如：局党组书记、局长 王某某">
+          <input type="text" id="w-date" placeholder="日期，如 2026年1月5日" style="width:220px"></div></div>
+        <div class="form-row"><label>目标字数</label><div class="field"><input type="number" id="w-word_count" min="300" step="100" placeholder="自动" style="width:140px"> 字</div></div>
+        <div class="form-row"><label>要点与素材</label><div class="field"><textarea id="w-materials" rows="6" placeholder="本单位的数据、事例、做法。没写到的数据，初稿里会用【待补充】占位，不会编造。"></textarea></div></div>
+        <div class="form-row"><label>上级精神或会议要求</label><div class="field"><textarea id="w-requirements" rows="2" placeholder="（可选）"></textarea></div></div>
+      </details>
     </div>
 
-    <div class="card" id="w-step2" style="display:none">
-      <h2>② 选择参考范文</h2>
-      <div class="hint">按相关度、年份和稿子质量排序。去掉不合适的，再继续。前 3 篇用于参考结构。</div>
-      <div id="w-results"></div>
-      <button class="btn" id="w-go-outline">下一步：生成提纲</button>
-      <button class="btn gray" id="w-back1">返回修改要求</button>
-      <div class="status" id="w-status2"></div>
-    </div>
-
-    <div class="card" id="w-step3" style="display:none">
-      <h2>③ 提纲（可直接修改）</h2>
-      <div class="hint">每个“一、”是一部分；“（约N字）”是该部分的字数。改好后再继续。</div>
-      <textarea id="w-outline" rows="16"></textarea>
-      <button class="btn" id="w-go-write">下一步：按提纲分段写作</button>
-      <button class="btn secondary" id="w-redo-outline">重新生成提纲</button>
-      <button class="btn gray" id="w-stop-outline" style="display:none">停止</button>
-      <div class="status" id="w-status3"></div>
-    </div>
-
-    <div class="card" id="w-step4" style="display:none">
-      <h2>④ 分段写作</h2>
-      <div class="inline"><button class="btn gray" id="w-stop">停止</button>
-        <button class="btn secondary" id="w-continue" style="display:none">继续写剩下的部分</button>
-        <span class="hint" id="w-progress"></span></div>
-      <div class="status" id="w-status4"></div>
-      <div id="w-sections"></div>
-      <button class="btn" id="w-go-check" style="display:none">下一步：合成全文并核对</button>
-    </div>
-
-    <div id="w-step5" style="display:none">
-      <div class="write-layout">
-        <div class="main-col">
-          <div class="card">
-            <h2>⑤ 全文（可直接修改）</h2>
-            <div class="form-row"><label>标题</label><div class="field"><input type="text" id="w-final-title"></div></div>
-            <div class="form-row" id="w-subtitle-row"><label>副标题</label><div class="field"><input type="text" id="w-subtitle" placeholder="——在××上的讲话"></div></div>
-            <div class="editor" id="w-editor" contenteditable="true" spellcheck="false"></div>
-            <div style="margin-top:12px">
-              <button class="btn" id="w-export">导出 Word</button>
-              <button class="btn secondary" id="w-copy">复制全文</button>
-              <button class="btn secondary" id="w-recheck">重新核对</button>
-              <button class="btn secondary" id="w-finalize">存为定稿入库</button>
-            </div>
-            <div class="status" id="w-status5"></div>
+    <!-- 对话 + 文稿 -->
+    <div id="wr-chat" class="chat-layout solo" style="display:none">
+      <div class="chat-col">
+        <div class="chat-head">
+          <div class="chips" id="chat-chips" title="点击修改"></div>
+          <button class="btn gray small" id="chat-new">＋ 新的写作</button>
+        </div>
+        <div class="chat-msgs" id="chat-msgs"></div>
+        <div class="composer">
+          <div class="attach-list" id="chat-attach"></div>
+          <textarea id="chat-input" rows="2" placeholder="说说修改意见或补充素材，如“第二部分多写点案例”“开头再简短些”"></textarea>
+          <div class="composer-bar">
+            <button class="btn gray small" data-attach="chat" title="添加素材：docx、pdf、txt">＋ 添加素材</button>
+            <span class="flex"></span>
+            <button class="btn gray small" id="chat-stop" style="display:none">■ 停止</button>
+            <button class="btn small" id="chat-send">发送</button>
           </div>
         </div>
-        <div class="side-col card">
-          <h2>核对结果</h2>
-          <div class="hint">点击条目可定位到原文。红：过时提法；橙：待补充/待核实引用；蓝：需人工核实；黄：数字日期。</div>
-          <div class="status" id="w-check-status"></div>
-          <div id="w-check-list"></div>
+      </div>
+      <div class="splitter" id="splitter" title="拖动调整宽度"></div>
+      <div class="doc-col">
+        <div class="doc-empty" id="doc-empty">
+          <div style="font-size:42px">📄</div>
+          <div>提纲满意后，点对话里的“按这个提纲写全文”，<br>全文会一段一段出现在这里，可以直接修改。</div>
+        </div>
+        <div id="doc-body" style="display:none">
+          <div class="doc-paper">
+            <input type="text" id="doc-title" class="doc-title" placeholder="标题">
+            <input type="text" id="doc-subtitle" class="doc-subtitle" placeholder="——在××上的讲话" style="display:none">
+            <div id="doc-sections"></div>
+          </div>
+          <div class="doc-actions">
+            <button class="btn" id="doc-export">导出 Word</button>
+            <button class="btn secondary" id="doc-copy">复制全文</button>
+            <button class="btn secondary" id="doc-recheck">重新核对</button>
+            <button class="btn secondary" id="doc-finalize">存为定稿入库</button>
+          </div>
+          <div class="status" id="doc-status"></div>
+          <div class="check-panel">
+            <h3>核对结果 <span class="hint">点击条目定位到原文。红：过时提法；橙：待补充/待核实引用；蓝：需人工核实；黄：数字日期</span></h3>
+            <div class="status" id="check-status"></div>
+            <div id="check-list"></div>
+          </div>
         </div>
       </div>
     </div>
+    <input type="file" id="attach-file" multiple accept=".docx,.pdf,.txt" style="display:none">
+    <!-- 批注修改：选中文字后弹出 -->
+    <div class="sel-pop" id="sel-pop" style="display:none">
+      <div class="sel-quote" id="sel-quote"></div>
+      <div class="sel-quick" id="sel-quick"></div>
+      <div class="inline"><input type="text" id="sel-input" placeholder="写批注：这里想怎么改？（回车提交）">
+        <button class="btn small" id="sel-go">修改</button></div>
+      <div id="sel-result" style="display:none">
+        <div class="sel-label">改后：</div><div class="sel-new" id="sel-new"></div>
+        <div style="margin-top:6px"><button class="btn small" id="sel-accept">采用</button>
+          <button class="btn gray small" id="sel-again">再改改</button>
+          <button class="btn gray small" id="sel-cancel2">不改了</button></div>
+      </div>
+      <div class="status" id="sel-status"></div>
+      <span class="sel-close" id="sel-close" title="关闭">✕</span>
+    </div>
   </section>
+
   <section class="page" id="page-library">
     <div class="card">
       <h2>导入稿子</h2>
@@ -204,6 +229,19 @@
         <button class="btn secondary" id="btn-test-conn">测试连接</button>
       </div>
       <div class="status" id="settings-status"></div>
+      <div class="hint" style="margin-top:14px">数据（范文库、风格卡、提法库、设置和密钥）保存在：<span id="data-dir"></span>。备份时复制这个文件夹即可。</div>
+    </div>
+      <div class="card">
+      <h2>版本与更新</h2>
+      <div>当前版本：<b id="upd-current"></b> <span class="hint" id="upd-repo"></span></div>
+      <div style="margin-top:8px"><button class="btn secondary" id="upd-check">检查更新</button>
+        <label class="hint" style="margin-left:10px"><input type="checkbox" id="upd-auto"> 每天打开时自动检查</label></div>
+      <div class="status" id="upd-status"></div>
+      <div id="upd-box" style="display:none">
+        <div class="hint" id="upd-notes" style="white-space:pre-wrap;margin:6px 0"></div>
+        <div class="upd-bar" id="upd-bar" style="display:none"><div id="upd-bar-in"></div></div>
+        <button class="btn" id="upd-go">下载并安装</button>
+      </div>
     </div>
   </section>
 </main>

@@ -1,8 +1,8 @@
 #!/bin/sh
-# 在 Mac 上打包（产物只能在 Mac 上运行；Windows 版用 打包exe.bat 或 GitHub 自动打包）
+# 在 Mac 上打包成“写材料助手.app”（产物只能在 Mac 上运行；Windows 版用 打包exe.bat 或 GitHub 自动打包）
 cd "$(dirname "$0")" || exit 1
-if [ ! -f .venv/installed.ok ] && [ ! -x .venv/bin/python ]; then
-  echo "请先运行 ./启动.sh 完成首次安装，再运行本脚本。"; exit 1
+if [ ! -x .venv/bin/python ]; then
+  echo "请先双击“启动.command”（或运行 ./启动.sh）完成首次安装，再运行本脚本。"; exit 1
 fi
 echo "正在安装打包工具……"
 .venv/bin/python -c "import PyInstaller" 2>/dev/null || \
@@ -10,10 +10,13 @@ echo "正在安装打包工具……"
 
 DOCX_DIR=$(.venv/bin/python -c 'import docx, os; print(os.path.dirname(docx.__file__))')
 echo "正在打包，大约需要一两分钟……"
-# --onedir 启动快；data 目录（含密钥 config.json）绝不打进去
+# --windowed：生成 .app，没有终端窗口；数据放在“文稿/写材料助手数据”（见 app/paths.py）
 # docx/parts 那一行：python-docx 通过 docx/parts/../templates 找页脚模板，这个文件夹必须存在
-.venv/bin/python -m PyInstaller --noconfirm --clean --onedir --console \
+rm -rf dist-mac build-mac
+.venv/bin/python -m PyInstaller --noconfirm --clean --onedir --windowed \
   --name 写材料助手 \
+  --icon "$(pwd)/assets/icon.icns" \
+  --osx-bundle-identifier cn.local.xiecailiao \
   --distpath dist-mac --workpath build-mac --specpath build-mac \
   --collect-data jieba \
   --collect-data docx \
@@ -22,12 +25,5 @@ echo "正在打包，大约需要一两分钟……"
   --exclude-module tkinter \
   main.py || { echo "打包失败"; exit 1; }
 
-rm -rf "dist-mac/写材料助手/data" "dist-mac/写材料助手/_internal/data"
-cp README.md "dist-mac/写材料助手/使用说明.md"
-# 双击即可启动（会打开“终端”窗口，使用期间不要关闭）
-cat > "dist-mac/写材料助手/双击启动.command" <<'INNER'
-#!/bin/sh
-cd "$(dirname "$0")" && exec ./写材料助手
-INNER
-chmod +x "dist-mac/写材料助手/双击启动.command"
-echo "打包完成：dist-mac/写材料助手 ，双击里面的“双击启动.command”。"
+rm -rf "dist-mac/写材料助手"          # onedir 的中间文件夹，.app 里已有一份
+echo "打包完成：dist-mac/写材料助手.app ，双击即可，也可以拖进“应用程序”文件夹。"

@@ -128,7 +128,8 @@ def written_points(texts, limit=40):
     return pts[-limit:]
 
 
-def section_messages(form, outline_text, part_index, written, doc_ids, recent_years=0):
+def section_messages(form, outline_text, part_index, written, doc_ids, recent_years=0,
+                     instruction="", current_text=""):
     parsed = parse_outline(outline_text, form.get("word_count") or 3000)
     parts = parsed["parts"]
     part = parts[part_index]
@@ -156,6 +157,8 @@ def section_messages(form, outline_text, part_index, written, doc_ids, recent_ye
         f"【写作要求与素材】\n{form_text(form)}\n\n"
         + (f"【上一部分最后一段】\n{last_par}\n\n" if last_par else "")
         + (f"【前面已写过的要点（不要重复）】\n" + "\n".join("· " + p for p in points) + "\n\n" if points else "")
+        + (f"【本部分现有文字】\n{current_text.strip()}\n\n【修改意见】\n{instruction.strip()}\n\n"
+           "请按修改意见重写本部分（现有文字中合理的内容可以保留）。" if instruction.strip() else "")
         + f"【要求】{how}本部分约 {part['words']} 字。直接输出正文，不要解释。"
     )
     return [{"role": "system", "content": system_prompt(form.get("doc_type"))},
@@ -178,10 +181,10 @@ def stream_outline(cfg, form, doc_ids):
     yield {"done": True, "text": text, "parsed": parse_outline(text, form.get("word_count") or 3000)}
 
 
-def stream_section(cfg, form, outline_text, part_index, written, doc_ids):
+def stream_section(cfg, form, outline_text, part_index, written, doc_ids, instruction="", current_text=""):
     client = LLMClient(cfg)
     messages, part, sims = section_messages(form, outline_text, part_index, written, doc_ids,
-                                            cfg.get("recent_years", 0))
+                                            cfg.get("recent_years", 0), instruction, current_text)
     yield {"stage": f"正在写“{part['name']}”……", "refs": [
         {"title": s["title"], "year": s["year"], "section_path": s["section_path"]} for s in sims]}
     buf = []

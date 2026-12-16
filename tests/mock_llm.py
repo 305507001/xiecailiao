@@ -58,6 +58,32 @@ def _reply(messages, body):
         return json.dumps({"doc_type": "工作总结", "year": int(year.group(1)) if year else 2025,
                            "occasion": "年终总结会", "topic": "年度工作",
                            "summary": "总结了全年工作。提出了下一步打算。"}, ensure_ascii=False)
+    if task.startswith("理解需求"):
+        return json.dumps({"doc_type": "讲话稿", "title": "在全局集体廉政谈话暨警示教育大会上的讲话",
+                           "occasion": "全局集体廉政谈话暨警示教育大会，全体干部", "speaker": "",
+                           "word_count": 3000, "requirements": ""}, ensure_ascii=False)
+    if task.startswith("判断意图"):
+        said = text.split("用户的话：")[-1]
+        if "开头" in said:
+            act = {"action": "rewrite_part", "part_index": 0}
+        elif "全文" in said:
+            act = {"action": "rewrite_all", "part_index": None}
+        elif "补充" in said:
+            act = {"action": "add_material", "part_index": None}
+        elif said.strip().endswith(("？", "?")):
+            act = {"action": "chat", "part_index": None}
+        else:
+            act = {"action": "revise_outline", "part_index": None}
+        if "目前只有提纲" in text and act["action"] in ("rewrite_part", "rewrite_all"):
+            act = {"action": "revise_outline", "part_index": None}
+        return json.dumps(dict(act, instruction=said.strip()), ensure_ascii=False)
+    if task.startswith("修改提纲"):
+        return OUTLINE.replace("三、下一步工作打算（约500字）", "三、下一步工作打算（约500字）\n（二）加强作风建设：写作风建设举措")
+    if task.startswith("修改选段"):
+        sel = text.split("【选中的文字】\n")[-1].split("\n\n")[0]
+        return "（改后）" + sel
+    if task.startswith("对话"):
+        return "这类讲话一般三千字左右，分三个部分比较合适。"
     if task.startswith("生成提纲"):
         return OUTLINE
     if task.startswith("写作"):
@@ -65,7 +91,7 @@ def _reply(messages, body):
         part = m.group(1) if m else ""
         for key, val in SECTION_TEXT.items():
             if part.startswith(key):
-                return val
+                return val + ("（已按意见修改）" if "【修改意见】" in text else "")
         return "（模拟）" + part + "部分正文。"
     if task.startswith("列出需核实"):
         return json.dumps({"items": [

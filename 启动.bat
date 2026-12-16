@@ -27,6 +27,7 @@ if errorlevel 1 goto pipfail
 echo ok> ".venv\installed.ok"
 
 :run
+rem 源码方式运行：打开程序窗口；这个黑窗口用来显示运行信息，关闭程序窗口后自动结束
 ".venv\Scripts\python.exe" main.py
 echo.
 echo 程序已退出。

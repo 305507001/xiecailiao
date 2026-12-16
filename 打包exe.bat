@@ -12,10 +12,12 @@ echo 正在安装打包工具……
 if errorlevel 1 goto fail
 
 echo 正在打包，大约需要几分钟……
-rem 说明：--onedir 启动快、杀毒软件误报少；data 目录（含密钥 config.json）绝不打进去
+rem 说明：--onedir 启动快、杀毒软件误报少；--noconsole 不出黑窗口，双击直接打开程序窗口
+rem data 目录（含密钥 config.json）绝不打进去
 rem docx\parts 那一行：python-docx 通过 docx\parts\..\templates 找页脚模板，这个文件夹必须存在
-".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onedir --console ^
+".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onedir --noconsole ^
   --name 写材料助手 ^
+  --icon "assets\icon.ico" ^
   --collect-data jieba ^
   --collect-data docx ^
   --add-data ".venv\Lib\site-packages\docx\parts\__init__.py;docx\parts" ^
@@ -31,7 +33,7 @@ copy /y "README.md" "dist\写材料助手\使用说明.md" >nul
 
 echo.
 echo 打包完成！产物在 dist\写材料助手 文件夹，
-echo 把整个文件夹拷给使用者，双击里面的“写材料助手.exe”即可。
+echo 把整个文件夹拷给使用者，双击里面的“写材料助手.exe”即可打开程序窗口。
 pause
 exit /b 0
 

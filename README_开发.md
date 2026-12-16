@@ -16,6 +16,7 @@ app/
   library.py         导入（docx/pdf/txt）、自动打标签（模型 JSON + 规则兜底）、去重、增删改
   search.py          BM25（篇级 + 段级），时间权重 × 质量权重，Retriever 接口
   writer.py          提示词（硬规则）、提纲、分段写
+  chat.py            对话式写作：一句话理解需求、判断每句话的意图、改提纲、问答（都有规则兜底）
   checker.py         核对：过时提法、数字日期、占位符、模型列出需核实表述
   stylecard.py       风格卡
   terms.py           提法库，txt/csv/xlsx 导入（xlsx 用 zipfile 直接解析）
@@ -25,7 +26,15 @@ static/              前端：index.html + app.js + style.css（无任何 CDN）
 tests/               单元/流程测试，mock_llm.py 是模拟接口
 ```
 
-依赖只有 `python-docx`、`pypdf`、`jieba`（见 requirements.txt），运行时不下载任何模型。
+依赖：`python-docx`、`pypdf`、`jieba`、`truststore`，Windows/Mac 另有 `pywebview`（见 requirements.txt），运行时不下载任何模型。
+
+### 启动方式（app/desktop.py）
+
+- **app（默认，Windows/Mac）**：本地服务在后台线程运行，pywebview 打开独立窗口加载 `http://127.0.0.1:端口/`（Mac 用系统 WebKit，Windows 用 Edge WebView2），关窗口即退出。窗口里导出文件走 `window.pywebview.api.save_file` 弹“存储为”对话框。
+- **browser**（`--browser`；Linux 默认；窗口打不开时自动退回）：默认浏览器打开，页面右上角“退出程序”调用 `/api/quit`。
+- **server**（`--no-browser`）：只启动服务，测试和自动打包检查用。
+- `--selftest`：真的打开一个小窗口，网页加载成功后关闭，退出码 0 表示独立窗口可用（GitHub 打包时会跑）。
+- 打包成无控制台程序时输出写到 `data/log.txt`。Mac .app 的数据目录是 `~/Documents/写材料助手数据`（.app 可能在“应用程序”里，不可写）。
 
 ### 接口一览
 
@@ -37,8 +46,13 @@ tests/               单元/流程测试，mock_llm.py 是模拟接口
 | GET | /api/docs, /api/docs/{id} | 列表（doc_type/year/flag/q 筛选）、详情 |
 | POST/DELETE | /api/docs/{id} | 改标签 / 删除 |
 | POST | /api/search | 篇级检索 |
-| POST | /api/outline, /api/section | 流式（NDJSON：{stage}/{t}/{done}/{error}） |
+| POST | /api/outline, /api/section | 流式（NDJSON：{stage}/{t}/{done}/{error}）；section 可带 instruction + current_text 按意见重写 |
 | POST | /api/parse_outline | 提纲拆成写作部分 |
+| POST | /api/chat/start | 一句话 → 写作要求（类型、标题、场合、字数） |
+| POST | /api/chat/route | 判断用户这句话要做什么：revise_outline / rewrite_part / rewrite_all / add_material / chat |
+| POST | /api/outline/revise, /api/chat/reply | 流式：按意见改提纲、问答 |
+| POST | /api/extract_text | 添加素材：从 docx/pdf/txt 取文字（不入库） |
+| POST | /api/revise_selection | 流式：批注修改，只改写选中的文字（前端算选区在段落中的位置，“采用”后原位替换） |
 | POST | /api/check | 核对 |
 | POST | /api/export_docx | 导出 Word |
 | GET/POST | /api/stylecards, /api/stylecards/save, /api/stylecards/generate | 风格卡 |
@@ -86,8 +100,22 @@ python -m venv .venv
 - 用 `--onedir`（不用 `--onefile`）；`--collect-data jieba`、`--collect-data docx`、`static` 打进去；`data/` 不打进去（脚本最后还会再检查删除一次）。
 - python-docx 通过 `docx/parts/../templates/` 找页脚模板，所以脚本额外把 `docx/parts/__init__.py` 加进去以保证该文件夹存在（在 macOS 上实测：缺了它导出 Word 会报 FileNotFoundError）。
 - 打包后的程序把 `data/` 建在 exe 同目录。
-- Mac：运行 `./打包mac.sh`，产物在 `dist-mac/写材料助手/`，双击里面的 `双击启动.command`（打开终端窗口运行程序）。源码方式可双击 `启动.command`。Mac 版只用于测试；Mac 上没有“仿宋_GB2312”等字体，Word 里会显示替代字体，导出的文件拿到 Windows 上打开即正常。
+- Mac：运行 `./打包mac.sh`，产物是 `dist-mac/写材料助手.app`（带图标，无终端窗口）。源码方式可双击 `启动.command`。图标源文件在 `assets/`（icon.svg → icon.png → icon.icns / icon.ico）。Mac 版只用于测试；Mac 上没有“仿宋_GB2312”等字体，Word 里会显示替代字体，导出的文件拿到 Windows 上打开即正常。
 - GitHub 自动打包：推送到 main 后，`.github/workflows/build-windows.yml` 在 Windows 上跑测试、运行 `打包exe.bat`、试运行 exe，成品在 Actions 页面的 `xiecailiao-windows` 里下载。
+
+## 在线更新与发版
+
+- 程序在“设置 → 版本与更新”里检查 GitHub Releases（`app/updater.py`），默认每天打开时自动检查一次（可关）。
+- 有新版时下载本平台的包（`xiecailiao-mac.zip` / `xiecailiao-windows.zip`），用 `SHA256SUMS.txt` 校验，然后生成替换脚本、程序退出，脚本替换文件后重新打开。Mac 数据在“文稿/写材料助手数据”，Windows 数据在 exe 旁的 `data`，安装包里都没有数据，所以更新不动数据。
+- 走系统代理（国内访问 GitHub 不稳定时，开代理软件即可）。
+- **发版**：
+  1. 改 `app/version.py` 里的 `__version__`（如 1.0.1），提交并推到 main；
+  2. `git tag -a v1.0.1 -m "这次更新了什么（会显示在程序的更新提示里）"`；
+  3. `git push origin v1.0.1`。
+  `.github/workflows/release.yml` 会在 Mac、Windows 服务器上跑测试、打包、自检，然后创建 Release。标签和版本号不一致会直接失败。
+- **私有仓库**：在 GitHub 仓库 Settings → Secrets → Actions 里加 `XCL_UPDATE_TOKEN`（只读 Contents 权限的细粒度令牌），打包时会写进 `app/_update_token.py`（不进仓库）。公开仓库不需要。
+- Mac 包由 GitHub 的 Apple 芯片服务器打出，只能在 Apple 芯片（M1 及以后）的 Mac 上运行。
+- 本地测试：`tests/mock_github.py` 模拟 GitHub；设置环境变量 `XCL_UPDATE_API` 指向它即可（`test_9_update` 用的就是它）。
 
 ## 规格里没写、由我决定的细节
 
@@ -107,6 +135,9 @@ python -m venv .venv
 | 页脚距离 | 25mm | 使页码大致位于版心下边缘以下约 7mm |
 | 每段 max_tokens | max(4096, 目标字数×2)，上限 8000 | 规格建议 4096 左右 |
 | 风格卡样本少 | 少于 5 篇时页面提示“仅供参考”，提示文字不写进风格卡本身 | 避免提示语混入系统提示词 |
+| 在线更新 | 用 GitHub Releases（规格要求不依赖 GitHub；按使用者要求改为 GitHub，供个人使用） | 发版简单；国内访问不稳定时走系统代理 |
+| 独立窗口 | 用 pywebview（规格说依赖控制在 3 个、做本地网页；按使用者要求改为独立窗口，网页界面不变，缺组件自动退回浏览器） | 不懂技术的使用者更习惯“双击出窗口”的软件，不用管黑色窗口 |
+| HTTPS 证书 | 用 `truststore` 走操作系统证书库（比规格多一个依赖，纯 Python、很小） | python.org 的 Mac 版 Python 默认没有根证书，所有 HTTPS 都报“self-signed certificate”；单位网络的安全设备也常装自己的根证书。用系统证书库两种情况都能连，且不关闭校验 |
 | xlsx 导入 | 用 zipfile 直接读 XML，不引入 openpyxl | 控制依赖 |
 | 定稿入库年份 | 取当前年份 | |
 | 训练数据 system | 导出时按材料类型重新生成系统提示词（含当时的风格卡） | |
@@ -115,4 +146,4 @@ python -m venv .venv
 
 - **LibreOffice 转 PDF 目检**：开发机上没有安装 LibreOffice，这一项没有做。字体、字号、页边距、奇偶页页码已在 `test_4_docx` 中按 XML 逐项断言。建议用 WPS / Word / LibreOffice 打开 `tests/output/示例_gb2312.docx` 看一眼。
 - **真实 DeepSeek 密钥全流程**：需由使用者在设置页填写密钥后手动跑一篇。
-- **Windows 上实际运行 `启动.bat` / `打包exe.bat`**：脚本已按 GBK + CRLF 保存；在 macOS 上用相同 PyInstaller 参数打包，打包后的程序能正常运行（打开页面、导入、导出 Word）。Windows 上还需要实际验证一次。
+- **Windows 打包**：已在 GitHub 的 Windows 服务器上实际运行 `打包exe.bat`，并试运行 exe（打开页面、导入、导出 Word、独立窗口自检）。`启动.bat` 的源码运行方式还没在真实 Windows 电脑上试过。

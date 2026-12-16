@@ -1,3 +1,6 @@
 python-docx>=1.1
 pypdf>=4.0
 jieba>=0.42
+truststore>=0.9
+# 独立窗口（Linux 信创系统不装，直接用浏览器方式）
+pywebview>=5.0; sys_platform == "win32" or sys_platform == "darwin"

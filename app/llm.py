@@ -4,15 +4,32 @@
 - 流式时忽略 delta.reasoning_content（DeepSeek 思考内容），只拼 delta.content。
 - disable_thinking=True 且 base_url 含 deepseek.com 时，请求体加 thinking: disabled。
 - 所有错误都翻译成人话，抛 LLMError。
+- HTTPS 证书用操作系统自己的证书库校验（truststore）：Mac 钥匙串、Windows 证书存储、Linux 系统证书。
+  python.org 的 Mac 版 Python 默认不带任何根证书，单位网络的安全设备也常装有自己的根证书，
+  用系统证书库这两种情况都能正常连接，且不关闭证书校验。
 """
 import json
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.request
 
 RETRIES = 2
 TIMEOUT = 120
+
+_ssl_ctx = None
+
+
+def ssl_context():
+    global _ssl_ctx
+    if _ssl_ctx is None:
+        try:
+            import truststore
+            _ssl_ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        except Exception:  # noqa: BLE001  没装 truststore 时退回 Python 默认
+            _ssl_ctx = ssl.create_default_context()
+    return _ssl_ctx
 
 
 class LLMError(Exception):
@@ -67,6 +84,9 @@ def translate_exception(exc):
         reason = exc.reason
         if isinstance(reason, (socket.timeout, TimeoutError)):
             return LLMError("网络超时，请检查网络", str(reason), retryable=True)
+        if isinstance(reason, ssl.SSLCertVerificationError):
+            return LLMError("接口服务器的安全证书校验失败。可能是本机证书库缺失，或单位网络/代理软件替换了证书，"
+                            "请联系信息中心", str(reason))
         if isinstance(reason, socket.gaierror):
             return LLMError("找不到接口服务器，请检查接口地址和网络", str(reason), retryable=True)
         if isinstance(reason, ConnectionRefusedError):
@@ -121,7 +141,8 @@ class LLMClient:
             "Accept": "text/event-stream" if body.get("stream") else "application/json",
         })
         try:
-            return urllib.request.urlopen(req, timeout=self.timeout)
+            ctx = ssl_context() if self.url.startswith("https://") else None
+            return urllib.request.urlopen(req, timeout=self.timeout, context=ctx)
         except urllib.error.HTTPError as e:
             try:
                 text = e.read().decode("utf-8", "replace")
