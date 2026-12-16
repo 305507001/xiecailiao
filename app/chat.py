@@ -52,7 +52,7 @@ def parse_intent(message, cfg):
     )
     try:
         obj = LLMClient(cfg, timeout=60).chat_json([{"role": "user", "content": prompt}],
-                                                   model=cfg.get("model_fast"), max_tokens=800)
+                                                   model=cfg.get("model_fast"), max_tokens=800, task="理解需求")
     except LLMError as e:
         return form, "没能调用模型理解需求（" + e.message + "），已按关键词识别，可点上方标签修改"
     dt = str(obj.get("doc_type") or "").strip()
@@ -124,7 +124,7 @@ def route(message, stage, part_names, cfg):
     )
     try:
         obj = LLMClient(cfg, timeout=40).chat_json([{"role": "user", "content": prompt}],
-                                                   model=cfg.get("model_fast"), max_tokens=400)
+                                                   model=cfg.get("model_fast"), max_tokens=400, task="判断意图")
     except LLMError:
         return fallback
     action = obj.get("action")
@@ -156,7 +156,7 @@ def stream_revise_outline(cfg, form, outline, instruction, doc_ids):
     messages = [{"role": "system", "content": system_prompt(form.get("doc_type"))},
                 {"role": "user", "content": user}]
     buf = []
-    for piece in LLMClient(cfg).stream(messages, model=cfg.get("model_write"), max_tokens=2048):
+    for piece in LLMClient(cfg).stream(messages, model=cfg.get("model_write"), max_tokens=2048, task="改提纲"):
         buf.append(piece)
         yield {"t": piece}
     yield {"done": True, "text": clean_output("".join(buf))}
@@ -171,7 +171,7 @@ def stream_reply(cfg, form, outline, message):
     messages = [{"role": "system", "content": system_prompt(form.get("doc_type"))},
                 {"role": "user", "content": user}]
     buf = []
-    for piece in LLMClient(cfg).stream(messages, model=cfg.get("model_fast"), max_tokens=800):
+    for piece in LLMClient(cfg).stream(messages, model=cfg.get("model_fast"), max_tokens=800, task="问答"):
         buf.append(piece)
         yield {"t": piece}
     yield {"done": True, "text": clean_output("".join(buf))}
@@ -193,7 +193,7 @@ def stream_revise_selection(cfg, form, part_text, selected, instruction):
                 {"role": "user", "content": user}]
     buf = []
     max_tokens = min(4096, max(512, len(selected) * 3))
-    for piece in LLMClient(cfg).stream(messages, model=cfg.get("model_write"), max_tokens=max_tokens):
+    for piece in LLMClient(cfg).stream(messages, model=cfg.get("model_write"), max_tokens=max_tokens, task="批注修改"):
         buf.append(piece)
         yield {"t": piece}
     text = "".join(buf).strip().strip("“”\"")

@@ -174,7 +174,8 @@ def stream_outline(cfg, form, doc_ids):
     client = LLMClient(cfg)
     yield {"stage": "正在生成提纲……"}
     buf = []
-    for piece in client.stream(outline_messages(form, doc_ids), model=cfg.get("model_write"), max_tokens=2048):
+    for piece in client.stream(outline_messages(form, doc_ids), model=cfg.get("model_write"), max_tokens=2048,
+                               task="出提纲"):
         buf.append(piece)
         yield {"t": piece}
     text = clean_output("".join(buf))
@@ -189,7 +190,8 @@ def stream_section(cfg, form, outline_text, part_index, written, doc_ids, instru
         {"title": s["title"], "year": s["year"], "section_path": s["section_path"]} for s in sims]}
     buf = []
     max_tokens = min(8000, max(4096, int(part["words"] * 2)))
-    for piece in client.stream(messages, model=cfg.get("model_write"), max_tokens=max_tokens):
+    for piece in client.stream(messages, model=cfg.get("model_write"), max_tokens=max_tokens,
+                               task="重写正文" if instruction else "写正文"):
         buf.append(piece)
         yield {"t": piece}
     yield {"done": True, "text": clean_output("".join(buf))}

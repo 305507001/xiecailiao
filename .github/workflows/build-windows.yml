@@ -91,6 +91,22 @@ jobs:
           $st = Start-Process -FilePath $exe.FullName -ArgumentList "--selftest" -PassThru
           if (-not $st.WaitForExit(90000)) { Stop-Process -Id $st.Id -Force; throw "selftest timed out" }
           if ($st.ExitCode -ne 0) { throw "installed selftest failed: $($st.ExitCode)" }
+          # 和用户一样正常双击打开（窗口方式），确认页面加载完成、窗口没有“未响应”
+          $app = Start-Process -FilePath $exe.FullName -PassThru
+          $log = Join-Path $dir 'data\startup.log'
+          $loaded = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep 1
+            if ((Test-Path $log) -and ((Get-Content $log -Raw -Encoding utf8) -match '窗口页面加载完成')) { $loaded = $true; break }
+          }
+          if (Test-Path $log) { Get-Content $log -Encoding utf8 }
+          if (-not $loaded) { Stop-Process -Id $app.Id -Force; throw "app window did not load in 60s" }
+          Start-Sleep 3
+          $proc = Get-Process -Id $app.Id
+          Write-Host "window responding: $($proc.Responding)  title: $($proc.MainWindowTitle)"
+          if (-not $proc.Responding) { Stop-Process -Id $app.Id -Force; throw "app window is NOT responding" }
+          Stop-Process -Id $app.Id -Force
+          Start-Sleep 2
           $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
           Start-Sleep 3
           if (Test-Path $exe.FullName) { throw "uninstall left the exe" }

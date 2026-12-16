@@ -3,7 +3,7 @@
     python main.py              独立窗口（默认）
     python main.py --browser    用浏览器打开
     python main.py --no-browser 只启动服务（测试用）
-    python main.py --selftest   打开一个小窗口自检，退出码 0 表示独立窗口可用
+    python main.py --selftest   按真实启动流程打开窗口自检，退出码 0 表示独立窗口可用
 """
 import argparse
 import os
@@ -24,28 +24,6 @@ def _setup_output():
             pass
 
 
-def selftest():
-    """真的打开一个小窗口，确认网页能加载出来后关闭。退出码 0 表示独立窗口可用。"""
-    try:
-        import webview
-        if os.name == "nt":
-            import clr  # noqa: F401  (pythonnet，Windows 窗口组件需要)
-        ok = {"loaded": False}
-        win = webview.create_window("写材料助手自检", html="<p>ok</p>", width=320, height=200)
-
-        def check():
-            ok["loaded"] = win.events.loaded.wait(40)
-            win.destroy()
-
-        webview.start(check, gui={"nt": "edgechromium"}.get(os.name))
-        print("selftest loaded:", ok["loaded"], flush=True)
-        return 0 if ok["loaded"] else 2
-    except Exception:  # noqa: BLE001
-        import traceback
-        traceback.print_exc()
-        return 1
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="写材料助手")
     parser.add_argument("--port", type=int, default=8765)
@@ -58,6 +36,7 @@ if __name__ == "__main__":
         os.environ["XCL_DATA_DIR"] = os.path.abspath(args.data_dir)
     _setup_output()
     if args.selftest:
+        from app.desktop import selftest
         sys.exit(selftest())
     mode = "server" if args.no_browser else ("browser" if args.browser else "app")
     if sys.platform.startswith("linux") and not args.no_browser:

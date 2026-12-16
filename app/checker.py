@@ -65,7 +65,7 @@ def llm_verify(text, cfg):
         '{"items":[{"text":"原文中的片段（必须与原文完全一致，不超过30字）","kind":"类别","reason":"为什么要核实"}]}。'
         "最多 20 条。只输出 JSON。\n\n" + text[:12000]
     )
-    obj = client.chat_json([{"role": "user", "content": prompt}], model=cfg.get("model_fast"), max_tokens=2048)
+    obj = client.chat_json([{"role": "user", "content": prompt}], model=cfg.get("model_fast"), max_tokens=2048, task="核对")
     out = []
     used = set()
     for it in obj.get("items") or []:

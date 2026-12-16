@@ -147,12 +147,14 @@ class _Handler(BaseHTTPRequestHandler):
         if content is None:
             content = _reply(messages, body)
         model = body.get("model", "mock")
+        usage = srv.usage_for(messages, content)
 
         if not body.get("stream"):
             return self._send_json(200, {
                 "id": "mock", "object": "chat.completion", "model": model,
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": content},
                              "finish_reason": "stop"}],
+                "usage": usage,
             })
 
         self.send_response(200)
@@ -174,6 +176,8 @@ class _Handler(BaseHTTPRequestHandler):
                 emit({"content": content[i:i + step]})
                 if srv.chunk_delay:
                     time.sleep(srv.chunk_delay)
+            if (body.get("stream_options") or {}).get("include_usage"):
+                self.wfile.write(b"data: " + json.dumps({"id": "mock", "choices": [], "usage": usage}).encode() + b"\n\n")
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
@@ -183,6 +187,7 @@ class _Handler(BaseHTTPRequestHandler):
 class MockLLM:
     def __init__(self, port=0, chunk_size=8, chunk_delay=0.0):
         self.requests = []
+        self.prefixes = []
         self.counts = {}
         self.lock = threading.Lock()
         self.override = None          # 可设为 fn(messages, body) -> str 或 None
@@ -192,6 +197,22 @@ class MockLLM:
         self.httpd.daemon_threads = True
         self.httpd.mock = self
         self.thread = None
+
+    def usage_for(self, messages, content):
+        """模拟 DeepSeek 用量：1 个汉字约 1 个 token；开头与以前请求相同的部分按 64 token 一块算缓存命中。"""
+        text = "\u0001".join(f"{m.get('role')}:{m.get('content')}" for m in messages)
+        with self.lock:
+            best = 0
+            for old in self.prefixes:
+                n = 0
+                for a, b in zip(old, text):
+                    if a != b:
+                        break
+                    n += 1
+                best = max(best, n)
+            self.prefixes.append(text)
+        return {"prompt_tokens": len(text), "completion_tokens": len(content),
+                "prompt_cache_hit_tokens": best // 64 * 64, "prompt_cache_miss_tokens": len(text) - best // 64 * 64}
 
     @property
     def url(self):
@@ -210,6 +231,7 @@ class MockLLM:
         with self.lock:
             self.requests.clear()
             self.counts.clear()
+            self.prefixes.clear()
 
 
 if __name__ == "__main__":

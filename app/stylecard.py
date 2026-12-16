@@ -68,7 +68,7 @@ def stream_generate(cfg, doc_type):
     yield {"stage": f"正在根据 {len(docs)} 篇稿子总结风格……", "warning": warn}
     buf = []
     client = LLMClient(cfg)
-    for piece in client.stream(messages(doc_type, docs), model=cfg.get("model_write"), max_tokens=3000):
+    for piece in client.stream(messages(doc_type, docs), model=cfg.get("model_write"), max_tokens=3000, task="风格卡"):
         buf.append(piece)
         yield {"t": piece}
     text = clean_output("".join(buf))

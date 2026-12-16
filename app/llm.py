@@ -15,8 +15,11 @@ import time
 import urllib.error
 import urllib.request
 
+from . import usage
+
 RETRIES = 2
 TIMEOUT = 120
+USAGE_IN_STREAM_HOSTS = ("deepseek.com", "dashscope.aliyuncs.com", "127.0.0.1")   # 已知支持 stream_options 的接口
 
 _ssl_ctx = None
 
@@ -127,6 +130,8 @@ class LLMClient:
             body["response_format"] = {"type": "json_object"}
         if self.disable_thinking and "deepseek.com" in self.base_url:
             body["thinking"] = {"type": "disabled"}
+        if stream and any(h in self.base_url for h in USAGE_IN_STREAM_HOSTS):
+            body["stream_options"] = {"include_usage": True}   # 流式最后一块带用量，用于统计
         return body
 
     def _open(self, body):
@@ -165,7 +170,7 @@ class LLMClient:
         raise last  # pragma: no cover
 
     # ---------- 非流式 ----------
-    def chat(self, messages, model=None, max_tokens=4096, json_mode=False, temperature=None):
+    def chat(self, messages, model=None, max_tokens=4096, json_mode=False, temperature=None, task=""):
         body = self.build_body(messages, model, False, max_tokens, json_mode, temperature)
 
         def once():
@@ -178,25 +183,28 @@ class LLMClient:
                 resp.close()
             try:
                 obj = json.loads(raw)
-                return obj["choices"][0]["message"].get("content") or ""
+                content = obj["choices"][0]["message"].get("content") or ""
+                usage.record(task, body["model"], obj.get("usage"))
+                return content
             except (ValueError, KeyError, IndexError, TypeError):
                 raise LLMError("接口返回的内容看不懂，可能接口地址不对", _short(raw)) from None
 
         return self._with_retry(once)
 
-    def chat_json(self, messages, model=None, max_tokens=2048):
+    def chat_json(self, messages, model=None, max_tokens=2048, task=""):
         """要求返回 JSON 对象。提示词里必须写明“输出 JSON”。解析失败抛 LLMError。"""
         text = self.chat(messages, model=model or self.model_fast, max_tokens=max_tokens,
-                         json_mode=True, temperature=0.2)
+                         json_mode=True, temperature=0.2, task=task)
         return parse_json_loose(text)
 
     # ---------- 流式 ----------
-    def stream(self, messages, model=None, max_tokens=4096, temperature=None, should_stop=None):
+    def stream(self, messages, model=None, max_tokens=4096, temperature=None, should_stop=None, task=""):
         """逐块产出正文文本。开始出字之前的失败会重试；出字之后的失败直接抛出。"""
         body = self.build_body(messages, model, True, max_tokens, False, temperature)
         resp = self._with_retry(lambda: self._open(body))
+        box = {}
         try:
-            for piece in iter_sse_content(resp):
+            for piece in iter_sse_content(resp, box):
                 if should_stop and should_stop():
                     raise StopRequested()
                 yield piece
@@ -206,6 +214,8 @@ class LLMClient:
             raise translate_exception(e) from None
         finally:
             resp.close()
+            if box.get("usage"):
+                usage.record(task, body["model"], box["usage"])
 
     # ---------- 测试连接 ----------
     def test_connection(self):
@@ -221,7 +231,7 @@ class LLMClient:
                 old = self.retries
                 self.retries = 0
                 try:
-                    self.chat([{"role": "user", "content": "回复“好”即可"}], model=model, max_tokens=8)
+                    self.chat([{"role": "user", "content": "回复“好”即可"}], model=model, max_tokens=8, task="测试连接")
                 finally:
                     self.retries = old
                 results.append({"label": label, "model": model, "ok": True,
@@ -232,8 +242,8 @@ class LLMClient:
         return results
 
 
-def iter_sse_content(resp):
-    """解析 SSE：data: {...} 行，忽略 reasoning_content，遇到 [DONE] 结束。"""
+def iter_sse_content(resp, box=None):
+    """解析 SSE：data: {...} 行，忽略 reasoning_content，遇到 [DONE] 结束。用量放进 box["usage"]。"""
     buf = b""
     while True:
         chunk = resp.readline()
@@ -251,6 +261,8 @@ def iter_sse_content(resp):
             obj = json.loads(payload.decode("utf-8", "replace"))
         except ValueError:
             continue
+        if isinstance(obj, dict) and obj.get("usage") and box is not None:
+            box["usage"] = obj["usage"]
         if isinstance(obj, dict) and obj.get("error"):
             err = obj["error"]
             msg = err.get("message") if isinstance(err, dict) else str(err)

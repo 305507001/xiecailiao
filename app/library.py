@@ -141,7 +141,7 @@ def llm_tags(title, text, doc_types, cfg):
         "summary（两句话的内容摘要）。只输出 JSON。\n\n"
         f"标题：{title}\n正文开头：\n{head}\n" + (f"正文结尾：\n{tail}\n" if tail else "")
     )
-    obj = client.chat_json([{"role": "user", "content": prompt}], model=cfg.get("model_fast"))
+    obj = client.chat_json([{"role": "user", "content": prompt}], model=cfg.get("model_fast"), task="导入打标签")
     out = {}
     dt = str(obj.get("doc_type") or "").strip()
     out["doc_type"] = dt if dt in doc_types else None
