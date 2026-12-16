@@ -100,6 +100,7 @@ python -m venv .venv
 - 用 `--onedir`（不用 `--onefile`）；`--collect-data jieba`、`--collect-data docx`、`static` 打进去；`data/` 不打进去（脚本最后还会再检查删除一次）。
 - python-docx 通过 `docx/parts/../templates/` 找页脚模板，所以脚本额外把 `docx/parts/__init__.py` 加进去以保证该文件夹存在（在 macOS 上实测：缺了它导出 Word 会报 FileNotFoundError）。
 - 打包后的程序把 `data/` 建在 exe 同目录。
+- Windows 安装程序：先 `打包exe.bat`，再 `打包安装程序.bat`（需要装 Inno Setup 6；中文界面语言文件优先用 Inno Setup 自带的，没有就从 Inno Setup 官方仓库 jrsoftware/issrc 下载），产物 `dist-installer\xiecailiao-setup.exe`。脚本 `installer/xiecailiao.iss`：装到 `%LOCALAPPDATA%\Programs\写材料助手`，不需要管理员权限；升级时先删 `_internal`；卸载保留 `data`。GitHub 打包时会实际静默安装、窗口自检、再卸载一遍。安装版的在线更新是下载新的安装程序静默安装（目录里有 `unins000.exe` 即视为安装版）。
 - Mac：运行 `./打包mac.sh`，产物是 `dist-mac/写材料助手.app`（带图标，无终端窗口）。源码方式可双击 `启动.command`。图标源文件在 `assets/`（icon.svg → icon.png → icon.icns / icon.ico）。Mac 版只用于测试；Mac 上没有“仿宋_GB2312”等字体，Word 里会显示替代字体，导出的文件拿到 Windows 上打开即正常。
 - GitHub 自动打包：推送到 main 后，`.github/workflows/build-windows.yml` 在 Windows 上跑测试、运行 `打包exe.bat`、试运行 exe，成品在 Actions 页面的 `xiecailiao-windows` 里下载。
 

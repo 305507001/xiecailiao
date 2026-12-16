@@ -1,7 +1,8 @@
 """在线更新（GitHub Releases）。
 
 流程：检查 → 下载本平台的安装包 → 用 SHA256SUMS.txt 校验 → 生成替换脚本 → 程序退出 → 脚本替换文件并重新打开。
-- 发布包：xiecailiao-mac.zip（里面是 写材料助手.app）、xiecailiao-windows.zip（里面是 写材料助手 文件夹）。
+- 发布包：xiecailiao-mac.zip（里面是 写材料助手.app）、xiecailiao-windows.zip（里面是 写材料助手 文件夹）、
+  xiecailiao-setup.exe（Windows 安装程序；安装版用它静默升级，解压版用 zip 替换）。
 - 数据不受影响：Mac 数据在“文稿/写材料助手数据”，Windows 数据在 exe 旁的 data（安装包里没有 data）。
 - 只有打包好的程序能自动替换；源码运行请用 git pull。
 - 走系统代理（urllib 自动读取系统代理设置）。
@@ -25,6 +26,7 @@ from .version import GITHUB_REPO, __version__
 
 API = os.environ.get("XCL_UPDATE_API") or "https://api.github.com"
 ASSETS = {"darwin": "xiecailiao-mac.zip", "win32": "xiecailiao-windows.zip"}
+SETUP_ASSET = "xiecailiao-setup.exe"   # Windows 安装版用安装程序静默升级
 SUMS = "SHA256SUMS.txt"
 
 _lock = threading.Lock()
@@ -92,6 +94,18 @@ def current_app_path():
     return os.path.dirname(exe)
 
 
+def installed_windows():
+    """用安装程序装的（目录里有卸载程序 unins000.exe）。"""
+    return sys.platform == "win32" and getattr(sys, "frozen", False) and \
+        os.path.exists(os.path.join(current_app_path(), "unins000.exe"))
+
+
+def wanted_asset(assets):
+    if installed_windows() and SETUP_ASSET in assets:
+        return assets[SETUP_ASSET]
+    return assets.get(ASSETS.get(sys.platform, ""))
+
+
 def work_dir():
     d = os.path.join(paths.data_dir(), "update")
     os.makedirs(d, exist_ok=True)
@@ -108,7 +122,7 @@ def check():
         return dict(info, ok=False, message=_net_error(e))
     tag = rel.get("tag_name") or ""
     assets = {a.get("name"): a for a in rel.get("assets") or []}
-    asset = assets.get(ASSETS.get(sys.platform, ""))
+    asset = wanted_asset(assets)
     has = parse_version(tag) > parse_version(__version__)
     release = {"tag": tag, "name": rel.get("name") or tag, "notes": (rel.get("body") or "").strip(),
                "published_at": rel.get("published_at") or "",
@@ -235,6 +249,22 @@ Start-Process (Join-Path $dir $exe)
 '''
 
 
+WIN_SETUP_SCRIPT = '''$procId = {pid}
+$setup = '{zip}'
+$dir = '{app}'
+$work = '{work}'
+$exe = '{exe}'
+Start-Transcript -Path (Join-Path $work 'update.log') -Append | Out-Null
+for ($i = 0; $i -lt 120 -and (Get-Process -Id $procId -ErrorAction SilentlyContinue); $i++) {{ Start-Sleep -Milliseconds 500 }}
+Start-Sleep -Seconds 1
+$p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $dir + '"') -Wait -PassThru
+"安装程序退出码：$($p.ExitCode)"
+Remove-Item $setup -Force -ErrorAction SilentlyContinue
+Stop-Transcript | Out-Null
+Start-Process (Join-Path $dir $exe)
+'''
+
+
 def apply():
     with _lock:
         if state["phase"] != "ready" or not os.path.exists(state["file"]):
@@ -256,8 +286,9 @@ def apply():
     else:
         script = os.path.join(work, "apply.ps1")
         q = lambda p: p.replace("'", "''")  # noqa: E731  PowerShell 单引号转义
+        tpl = WIN_SETUP_SCRIPT if zip_path.lower().endswith(".exe") else WIN_SCRIPT
         with open(script, "w", encoding="utf-8-sig") as f:
-            f.write(WIN_SCRIPT.format(pid=os.getpid(), zip=q(zip_path), app=q(app), work=q(work),
+            f.write(tpl.format(pid=os.getpid(), zip=q(zip_path), app=q(app), work=q(work),
                                       exe=q(os.path.basename(sys.executable))))
         flags = 0x00000008 | 0x00000200 | 0x08000000   # DETACHED_PROCESS | NEW_PROCESS_GROUP | CREATE_NO_WINDOW
         subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",

@@ -10,3 +10,5 @@ dist-mac/
 build-mac/
 app/_update_token.py
 .DS_Store
+dist-installer/
+installer/ChineseSimplified.isl

@@ -70,13 +70,41 @@ jobs:
           if (-not $st.WaitForExit(90000)) { Stop-Process -Id $st.Id -Force; throw "selftest timed out" }
           if ($st.ExitCode -ne 0) { throw "window selftest failed: exit $($st.ExitCode)" }
           Get-ChildItem dist -Recurse -Directory -Filter data | Remove-Item -Recurse -Force
+      - name: Build installer (Inno Setup)
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          cmd /c "打包安装程序.bat <nul"
+          if ($LASTEXITCODE -ne 0) { throw "打包安装程序.bat failed" }
+          if (-not (Test-Path installer\ChineseSimplified.isl)) { throw "Chinese language file missing" }
+          Get-Item dist-installer\xiecailiao-setup.exe | Select-Object Name, Length
+
+      - name: Test installer (silent install, selftest, uninstall)
+        run: |
+          $dir = "C:\xcl-install-test"
+          $p = Start-Process dist-installer\xiecailiao-setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $dir + '"') -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup exit $($p.ExitCode)" }
+          $exe = Get-ChildItem $dir -Filter *.exe | Where-Object { $_.Name -ne 'unins000.exe' } | Select-Object -First 1
+          if (-not $exe -or -not (Test-Path "$dir\unins000.exe")) { throw "installed files missing" }
+          $lnk = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter *.lnk | Where-Object { $_.FullName -match '写材料助手' }
+          if (-not $lnk) { throw "start menu shortcut missing" }
+          $st = Start-Process -FilePath $exe.FullName -ArgumentList "--selftest" -PassThru
+          if (-not $st.WaitForExit(90000)) { Stop-Process -Id $st.Id -Force; throw "selftest timed out" }
+          if ($st.ExitCode -ne 0) { throw "installed selftest failed: $($st.ExitCode)" }
+          $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          Start-Sleep 3
+          if (Test-Path $exe.FullName) { throw "uninstall left the exe" }
+          Write-Host "installer OK: install + selftest + uninstall"
+
       - name: Zip (UTF-8 file names)
         run: |
           .venv\Scripts\python.exe -c "import os,zipfile; z=zipfile.ZipFile('xiecailiao-windows.zip','w',zipfile.ZIP_DEFLATED); [z.write(os.path.join(r,f), os.path.relpath(os.path.join(r,f),'dist')) for r,_,fs in os.walk('dist') for f in fs]; z.close()"
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: xiecailiao-windows.zip
+          path: |
+            xiecailiao-windows.zip
+            dist-installer/xiecailiao-setup.exe
 
   release:
     needs: [mac, windows]
@@ -94,10 +122,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd out
-          sha256sum xiecailiao-mac.zip xiecailiao-windows.zip > SHA256SUMS.txt
+          ls -la
+          sha256sum xiecailiao-mac.zip xiecailiao-windows.zip xiecailiao-setup.exe > SHA256SUMS.txt
           cat SHA256SUMS.txt
           git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.txt
           [ -s notes.txt ] || echo "写材料助手 $GITHUB_REF_NAME" > notes.txt
-          gh release create "$GITHUB_REF_NAME" xiecailiao-mac.zip xiecailiao-windows.zip SHA256SUMS.txt \
+          gh release create "$GITHUB_REF_NAME" xiecailiao-setup.exe xiecailiao-windows.zip xiecailiao-mac.zip SHA256SUMS.txt \
             --title "写材料助手 $GITHUB_REF_NAME" --notes-file notes.txt
