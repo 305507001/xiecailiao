@@ -1,5 +1,5 @@
 # 发版：改 app/version.py → 提交 → git tag -a v1.0.1 -m "更新内容" → git push origin v1.0.1
-# 自动打包 Mac 和 Windows，生成 SHA256SUMS.txt，创建 GitHub Release；程序里的“检查更新”就能看到。
+# Windows 打好就先创建 GitHub Release（程序里的“检查更新”马上能看到），Mac 的包打好后再补进去。
 name: release
 
 on:
@@ -125,8 +125,9 @@ jobs:
             xiecailiao-windows.zip
             dist-installer/xiecailiao-setup.exe
 
+  # Windows 打好就先发布（软件内更新马上能看到），不等 Mac
   release:
-    needs: [mac, windows]
+    needs: [windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -134,9 +135,9 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
+          name: windows
           path: out
-          merge-multiple: true
-      - name: Create release
+      - name: Create release (Windows)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -144,10 +145,29 @@ jobs:
           # 上传多个路径时会保留目录结构，安装程序在 dist-installer/ 里，先挪出来
           if [ -f dist-installer/xiecailiao-setup.exe ]; then mv dist-installer/xiecailiao-setup.exe .; fi
           ls -la
-          sha256sum xiecailiao-mac.zip xiecailiao-windows.zip xiecailiao-setup.exe > SHA256SUMS.txt
+          sha256sum xiecailiao-windows.zip xiecailiao-setup.exe > SHA256SUMS.txt
           cat SHA256SUMS.txt
           git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.txt
           [ -s notes.txt ] || echo "写材料助手 $GITHUB_REF_NAME" > notes.txt
-          gh release create "$GITHUB_REF_NAME" xiecailiao-setup.exe xiecailiao-windows.zip xiecailiao-mac.zip SHA256SUMS.txt \
+          gh release create "$GITHUB_REF_NAME" xiecailiao-setup.exe xiecailiao-windows.zip SHA256SUMS.txt \
             --title "写材料助手 $GITHUB_REF_NAME" --notes-file notes.txt
+
+  # Mac 打好后补进同一个发布，并把 Mac 包的校验值追加进 SHA256SUMS.txt
+  mac-upload:
+    needs: [mac, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac
+          path: out
+      - name: Add Mac package to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          gh release download "$GITHUB_REF_NAME" -R "${{ github.repository }}" -p SHA256SUMS.txt -D . --clobber
+          sha256sum xiecailiao-mac.zip >> SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$GITHUB_REF_NAME" -R "${{ github.repository }}" xiecailiao-mac.zip SHA256SUMS.txt --clobber
