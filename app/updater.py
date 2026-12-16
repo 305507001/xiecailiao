@@ -220,14 +220,34 @@ rm -rf "$WORK/x" "$ZIP"
 open "$APP"
 '''
 
-WIN_SCRIPT = '''$ErrorActionPreference = "Stop"
-$procId = {pid}
+# 两个脚本共用：等程序及同目录下的其他进程都退出
+_WAIT_PS = '''for ($i = 0; $i -lt 120 -and (Get-Process -Id $procId -ErrorAction SilentlyContinue); $i++) {{ Start-Sleep -Milliseconds 500 }}
+for ($i = 0; $i -lt 40; $i++) {{
+  $left = Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase) }}
+  if (-not $left) {{ break }}
+  "等待仍在运行的进程：$(($left | ForEach-Object {{ $_.ProcessName }}) -join ', ')"
+  Start-Sleep -Milliseconds 500
+}}
+Start-Sleep -Seconds 2
+'''
+
+_FAIL_PS = '''function Show-Fail([string]$msg, [string]$file) {{
+  "失败：$msg"
+  Add-Type -AssemblyName PresentationFramework
+  [System.Windows.MessageBox]::Show("写材料助手的自动更新没有完成：$msg`n`n请双击运行接下来打开的文件夹里的安装程序完成更新（范文库、设置等数据不会丢失）。", "写材料助手") | Out-Null
+  if ($file -and (Test-Path $file)) {{ Start-Process explorer.exe "/select,`"$file`"" }}
+}}
+function Test-Complete {{ (Test-Path (Join-Path $dir '_internal\\base_library.zip')) -and (Test-Path (Join-Path $dir $exe)) }}
+'''
+
+# 解压版：新文件先解压到临时目录；旧的 _internal 先改名备份，复制失败就还原，保证旧版不被弄坏
+WIN_SCRIPT = '''$procId = {pid}
 $zip = '{zip}'
 $dir = '{app}'
 $work = '{work}'
 $exe = '{exe}'
 Start-Transcript -Path (Join-Path $work 'update.log') -Append | Out-Null
-try {{
+''' + _FAIL_PS + '''try {{
   $x = Join-Path $work 'x'
   if (Test-Path $x) {{ Remove-Item $x -Recurse -Force }}
   # 不用 Expand-Archive：部分 Windows 上它会报“找不到 ExtractToDirectory 的重载”（实测）
@@ -235,13 +255,21 @@ try {{
   [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $x)
   $new = Get-ChildItem $x -Recurse -Filter $exe | Select-Object -First 1
   if (-not $new) {{ throw "安装包里没有 $exe" }}
-  for ($i = 0; $i -lt 120 -and (Get-Process -Id $procId -ErrorAction SilentlyContinue); $i++) {{ Start-Sleep -Milliseconds 500 }}
-  Start-Sleep -Seconds 1
-  $internal = Join-Path $dir '_internal'
-  if (Test-Path $internal) {{ Remove-Item $internal -Recurse -Force }}
-  Copy-Item (Join-Path $new.DirectoryName '*') $dir -Recurse -Force
-  Remove-Item $x -Recurse -Force
-  Remove-Item $zip -Force
+''' + _WAIT_PS + '''  $internal = Join-Path $dir '_internal'
+  $old = Join-Path $dir '_internal.old'
+  if (Test-Path $old) {{ Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue }}
+  Rename-Item $internal '_internal.old'          # 改名失败（文件被占用）就直接进 catch，旧版原封不动
+  try {{
+    Copy-Item (Join-Path $new.DirectoryName '*') $dir -Recurse -Force
+    if (-not (Test-Complete)) {{ throw "新文件不完整" }}
+  }} catch {{
+    if (Test-Path $internal) {{ Remove-Item $internal -Recurse -Force -ErrorAction SilentlyContinue }}
+    Rename-Item $old '_internal'
+    throw
+  }}
+  Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item $x -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item $zip -Force -ErrorAction SilentlyContinue
   "替换成功"
 }} catch {{
   "更新失败：$_"
@@ -250,20 +278,32 @@ Stop-Transcript | Out-Null
 Start-Process (Join-Path $dir $exe)
 '''
 
-
+# 安装版：安装程序直接覆盖（不先删旧文件）；装完检查文件完整，不完整就重试，最多 3 次；
+# 仍不行就弹窗提示用户手动运行安装程序（安装程序保留在 data\\update 里）。
 WIN_SETUP_SCRIPT = '''$procId = {pid}
 $setup = '{zip}'
 $dir = '{app}'
 $work = '{work}'
 $exe = '{exe}'
 Start-Transcript -Path (Join-Path $work 'update.log') -Append | Out-Null
-for ($i = 0; $i -lt 120 -and (Get-Process -Id $procId -ErrorAction SilentlyContinue); $i++) {{ Start-Sleep -Milliseconds 500 }}
-Start-Sleep -Seconds 1
-$p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $dir + '"') -Wait -PassThru
-"安装程序退出码：$($p.ExitCode)"
-Remove-Item $setup -Force -ErrorAction SilentlyContinue
+''' + _FAIL_PS + _WAIT_PS + '''$ok = $false
+for ($try = 1; $try -le 3 -and -not $ok; $try++) {{
+  $log = Join-Path $work "setup-$try.log"
+  $p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $dir + '"'),('/LOG="' + $log + '"') -Wait -PassThru
+  $ok = ($p.ExitCode -eq 0) -and (Test-Complete)
+  "第 $try 次安装：退出码 $($p.ExitCode)，文件完整：$(Test-Complete)"
+  if (-not $ok) {{ Start-Sleep -Seconds 5 }}
+}}
 Stop-Transcript | Out-Null
-Start-Process (Join-Path $dir $exe)
+if ($ok) {{
+  Remove-Item $setup -Force -ErrorAction SilentlyContinue
+  Start-Process (Join-Path $dir $exe)
+}} elseif (Test-Complete) {{
+  Show-Fail "安装程序没有正常结束" $setup
+  Start-Process (Join-Path $dir $exe)
+}} else {{
+  Show-Fail "程序文件没有装全" $setup
+}}
 '''
 
 

@@ -146,9 +146,17 @@ jobs:
 
           function Test-Update([string]$exe, [string]$expectAsset, [string]$label) {
             $dir = Split-Path $exe
-            $base = 'http://127.0.0.1:18766'
-            $app = Start-Process -FilePath $exe -ArgumentList '--no-browser','--port','18766' -PassThru
-            for ($i = 0; $i -lt 60; $i++) { try { Invoke-WebRequest "$base/" -UseBasicParsing -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep 1 } }
+            # 和真人一样正常打开（带窗口），等页面加载完，从启动日志里找到端口
+            $slog = Join-Path $dir 'data\startup.log'
+            if (Test-Path $slog) { Remove-Item $slog -Force }
+            $app = Start-Process -FilePath $exe -PassThru
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep 1
+              if ((Test-Path $slog) -and ((Get-Content $slog -Raw -Encoding utf8) -match '窗口页面加载完成')) { break }
+            }
+            $port0 = ((Get-Content $slog -Encoding utf8 | Select-String 'http://127\.0\.0\.1:(\d+)/').Matches | Select-Object -Last 1).Groups[1].Value
+            $base = "http://127.0.0.1:$port0"
+            Write-Host "[$label] window opened, port $port0, responding $((Get-Process -Id $app.Id).Responding)"
             $cfg = Invoke-RestMethod "$base/api/config"
             Write-Host "[$label] running version: $($cfg.version)"
             $body = [Text.Encoding]::UTF8.GetBytes('{"term":"升级测试提法","status":"规范","note":"e2e"}')
@@ -170,6 +178,8 @@ jobs:
             }
             Write-Host "---- [$label] update.log"; Get-Content (Join-Path $dir 'data\update\update.log') -Encoding utf8 -ErrorAction SilentlyContinue
             Write-Host "---- [$label] update-spawn.log"; Get-Content (Join-Path $dir 'data\update\update-spawn.log') -ErrorAction SilentlyContinue
+            Get-ChildItem (Join-Path $dir 'data\update') -Filter 'setup-*.log' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "---- [$label] $($_.Name) (tail)"; Get-Content $_.FullName -Tail 15 }
+            if (-not (Test-Path (Join-Path $dir '_internal\base_library.zip'))) { throw "[$label] _internal is broken after update" }
             Write-Host "---- [$label] startup.log"; Get-Content $log -Encoding utf8 -ErrorAction SilentlyContinue
             if (-not $ok) { throw "[$label] relaunched 9.9.9 not detected" }
             Start-Sleep 2
@@ -196,3 +206,30 @@ jobs:
 
           Stop-Process -Id $gh.Id -Force
           Write-Host "online update e2e OK (installed + portable)"
+
+      # 诊断回放（允许失败）：用户实际遇到的“1.0.3 在软件里更新到 1.0.4 后打不开”
+      - name: Diagnostic replay - released 1.0.3 updating to real v1.0.4 (window open)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = "C:\xcl-replay"
+          gh release download v1.0.3 -R ${{ github.repository }} -p xiecailiao-setup.exe -D replay
+          $p = Start-Process replay\xiecailiao-setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $dir + '"') -Wait -PassThru
+          $exe = Join-Path $dir '写材料助手.exe'
+          $slog = Join-Path $dir 'data\startup.log'
+          $app = Start-Process -FilePath $exe -PassThru
+          for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; if ((Test-Path $slog) -and ((Get-Content $slog -Raw -Encoding utf8) -match '窗口页面加载完成')) { break } }
+          $port = ((Get-Content $slog -Encoding utf8 | Select-String 'http://127\.0\.0\.1:(\d+)/').Matches | Select-Object -Last 1).Groups[1].Value
+          $base = "http://127.0.0.1:$port"
+          $c = Invoke-RestMethod "$base/api/update/check"; Write-Host "replay check: $($c.message) asset $($c.release.asset.name)"
+          Invoke-RestMethod -Method Post "$base/api/update/download" -Body '{}' -ContentType 'application/json' | Out-Null
+          for ($i = 0; $i -lt 180; $i++) { $s = Invoke-RestMethod "$base/api/update/status"; if ($s.phase -ne 'downloading') { break }; Start-Sleep 1 }
+          Write-Host "replay download: $($s.phase)"
+          Invoke-RestMethod -Method Post "$base/api/update/apply" -Body '{}' -ContentType 'application/json' | Out-Null
+          Start-Sleep 60
+          Write-Host "---- replay update.log"; Get-Content (Join-Path $dir 'data\update\update.log') -Encoding utf8 -ErrorAction SilentlyContinue
+          Write-Host "---- replay update-spawn.log"; Get-Content (Join-Path $dir 'data\update\update-spawn.log') -ErrorAction SilentlyContinue
+          Write-Host "---- replay startup.log"; Get-Content $slog -Encoding utf8 -ErrorAction SilentlyContinue
+          Write-Host "replay _internal intact: $(Test-Path (Join-Path $dir '_internal\base_library.zip'))  files: $((Get-ChildItem (Join-Path $dir '_internal') -Recurse -ErrorAction SilentlyContinue | Measure-Object).Count)"
+          Get-Process | Where-Object { $_.Path -like "$dir*" } | Stop-Process -Force -ErrorAction SilentlyContinue

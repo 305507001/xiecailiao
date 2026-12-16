@@ -41,9 +41,9 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "在桌面创建快捷方式"; GroupDescription: "其他："
 
-[InstallDelete]
-; 升级时先清掉旧的运行库，避免新旧文件混在一起（data 数据文件夹不动）
-Type: filesandordirs; Name: "{app}\_internal"
+; 注意：不要用 [InstallDelete] 先删 _internal。静默升级时只要有一个文件被占用安装就会中止，
+; 先删再装会留下“旧的已删、新的不全”的坏状态（实际发生过：Failed to start embedded python interpreter）。
+; 直接覆盖安装：失败时旧版仍然完整可用。
 
 [Files]
 Source: "..\dist\{#MyAppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
