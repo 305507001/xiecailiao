@@ -62,7 +62,7 @@ class TestImportApi(unittest.TestCase):
         self.assertEqual(r["status"], "ok", r)
         doc = self.app.get(f"/api/docs/{r['doc_id']}")[1]
         self.assertEqual((doc["doc_type"], doc["year"], doc["is_good"]), ("工作总结", 2025, 1))
-        self.assertEqual(doc["title"], "青山县农业农村局2025年度工作总结")
+        self.assertEqual(doc["title"], "2025年度工作总结")        # 标题保留文件名
         # 重复导入（即使文件名不同）
         r2 = self.upload("副本.txt", read_sample("2025年度工作总结.txt"))
         self.assertEqual(r2["status"], "duplicate")

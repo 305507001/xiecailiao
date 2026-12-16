@@ -4,7 +4,7 @@ import threading
 import urllib.parse
 import webbrowser
 
-from . import chat, checker, config, paths, splitter, updater, usage, docx_export, generations, library, search, stylecard, terms, writer
+from . import chat, checker, config, paths, splitter, updater, usage, writings, docx_export, generations, library, search, stylecard, terms, writer
 from .llm import LLMClient, LLMError
 from .web import HTTPError, Response, Router, Stream, make_server
 
@@ -366,4 +366,36 @@ def usage_summary(req):
 @router.route("POST", "/api/usage/clear")
 def usage_clear(req):
     usage.clear()
+    return {"ok": True}
+
+
+# ---------------- 写作历史 ----------------
+@router.route("GET", "/api/writings")
+def list_writings(req):
+    return {"writings": writings.list_writings()}
+
+
+@router.route("GET", r"/api/writings/(\d+)")
+def get_writing(req, wid):
+    w = writings.get(int(wid))
+    if not w:
+        raise HTTPError(404, "这条写作记录不存在")
+    return w
+
+
+@router.route("POST", "/api/writings/save")
+def save_writing(req):
+    d = req.json() or {}
+    return {"id": writings.save(d.get("id"), d.get("title"), d.get("state"))}
+
+
+@router.route("POST", r"/api/writings/(\d+)/rename")
+def rename_writing(req, wid):
+    writings.rename(int(wid), (req.json() or {}).get("title"))
+    return {"ok": True}
+
+
+@router.route("DELETE", r"/api/writings/(\d+)")
+def delete_writing(req, wid):
+    writings.delete(int(wid))
     return {"ok": True}

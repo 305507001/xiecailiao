@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS terms (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     term TEXT UNIQUE, status TEXT, replacement TEXT, note TEXT
 );
+CREATE TABLE IF NOT EXISTS writings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT, created_at TEXT, updated_at TEXT, state_json TEXT
+);
 CREATE TABLE IF NOT EXISTS generations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT, inputs_json TEXT, outline TEXT, final_text TEXT, doc_id INTEGER

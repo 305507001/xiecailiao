@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="kmt">
 <head>
 <meta charset="utf-8">
 <title>写材料助手</title>
@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+<div class="topbar">
 <div class="notice-bar">AI 生成内容为初稿，数据、提法、引用须人工核实后使用。</div>
 <div class="update-bar" id="update-banner" style="display:none"></div>
 <header class="top">
@@ -21,8 +22,15 @@
   <span style="flex:1"></span>
   <button class="btn secondary small" id="btn-quit" style="display:none;border-color:#fff">退出程序</button>
 </header>
+</div>
 <main>
   <section class="page" id="page-write">
+  <div class="write-shell">
+    <aside class="history" id="history">
+      <button class="btn hist-new" id="hist-new">＋ 新的写作</button>
+      <div class="hist-list" id="hist-list"></div>
+    </aside>
+    <div class="write-main">
     <!-- 首页：一句话开始 -->
     <div id="wr-hero" class="hero">
       <h2 class="hero-title">今天要写什么材料？</h2>
@@ -115,6 +123,7 @@
       <div class="status" id="sel-status"></div>
       <span class="sel-close" id="sel-close" title="关闭">✕</span>
     </div>
+    </div></div>
   </section>
 
   <section class="page" id="page-library">
@@ -211,6 +220,11 @@
       <div class="form-row"><label>发挥程度</label>
         <div class="field"><input type="number" id="cfg-temperature" step="0.1" min="0" max="2" style="width:120px">
           <span class="hint">0～2，越大越放得开，默认 0.7</span></div></div>
+      <div class="form-row"><label>界面风格</label>
+        <div class="field"><select id="cfg-ui_theme" style="width:auto">
+          <option value="kmt">国民党风格（蓝白）</option>
+          <option value="red">党政红</option></select>
+          <span class="hint">选了马上生效，记得点“保存设置”</span></div></div>
       <div class="form-row"><label>字体方案</label>
         <div class="field"><select id="cfg-font_scheme" style="width:auto">
           <option value="gb2312">公文标准字体（方正小标宋、仿宋_GB2312、楷体_GB2312）</option>

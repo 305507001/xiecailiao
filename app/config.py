@@ -18,6 +18,7 @@ DEFAULTS = {
     "line_spacing_pt": 28,
     "recent_years": 0,
     "heading3_bold": True,          # 三级标题"1."是否加粗
+    "ui_theme": "kmt",              # 界面风格：kmt 国民党风格（蓝白，默认）/ red 党政红
     "doc_types": list(DEFAULT_DOC_TYPES),
 }
 
@@ -58,6 +59,8 @@ def _coerce(cfg):
         except (TypeError, ValueError):
             v = default
         out[k] = v
+    if out["ui_theme"] not in ("kmt", "red"):
+        out["ui_theme"] = "kmt"
     if out["font_scheme"] not in ("gb2312", "windows"):
         out["font_scheme"] = "gb2312"
     out["temperature"] = min(max(out["temperature"], 0.0), 2.0)

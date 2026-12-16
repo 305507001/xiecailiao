@@ -336,13 +336,14 @@ def make_tags(title, filename, text, cfg, use_llm=True):
 
 
 # ---------------- 入库 ----------------
-def add_document(text, title, source_file, tags, is_good=False, is_final=False):
+def add_document(text, title, source_file, tags, is_good=False, is_final=False, split_title=None):
+    """split_title：正文第一行的标题（切块时去掉它）；不传则用 title。"""
     """返回 (doc_id, 是否新建)。重复（内容相同）时返回已有 id 和 False。"""
     h = text_hash(text)
     exist = db.one("SELECT id, title FROM documents WHERE file_hash=?", (h,))
     if exist:
         return exist["id"], False
-    chunks = splitter.split_document(text, title)
+    chunks = splitter.split_document(text, split_title if split_title is not None else title)
     now = datetime.datetime.now().isoformat(timespec="seconds")
     with db.connect() as c:
         cur = c.execute(
@@ -377,11 +378,13 @@ def import_file(filename, data, doc_type="自动识别", is_good=False, is_final
     if exist:
         return {"file": base, "status": "duplicate", "doc_id": exist["id"],
                 "message": f"与库里已有的《{exist['title']}》内容相同，未重复导入"}
-    title = splitter.guess_title(lines, os.path.splitext(base)[0])
-    tags, note = make_tags(title, base, text, cfg)
+    # 标题就用文件名（不自动改成正文第一行）；正文第一行的标题只用来切块和帮助识别类型
+    title = os.path.splitext(base)[0]
+    title_line = splitter.guess_title(lines, "")
+    tags, note = make_tags(title_line or title, base, text, cfg)
     if doc_type and doc_type != "自动识别":
         tags["doc_type"] = doc_type
-    doc_id, created = add_document(text, title, base, tags, is_good, is_final)
+    doc_id, created = add_document(text, title, base, tags, is_good, is_final, split_title=title_line)
     n = db.one("SELECT COUNT(*) AS n FROM chunks WHERE doc_id=?", (doc_id,))["n"]
     msg = f"已导入：《{title}》（{tags.get('doc_type')}，{tags.get('year') or '年份未知'}，切成 {n} 段）"
     return {"file": base, "status": "ok", "doc_id": doc_id, "message": msg + ("；" + note if note else "")}

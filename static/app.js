@@ -149,10 +149,13 @@ $$("nav.tabs button").forEach(b => b.addEventListener("click", () => showPage(b.
 /* ============ 设置页 ============ */
 App.pages.settings = (() => {
   const fields = ["base_url", "api_key", "model_write", "model_fast", "disable_thinking", "temperature",
-    "font_scheme", "line_spacing_pt", "recent_years", "heading3_bold", "doc_types"];
+    "font_scheme", "line_spacing_pt", "recent_years", "heading3_bold", "doc_types", "ui_theme"];
   let presets = {};
 
+  function applyTheme(t) { document.documentElement.dataset.theme = t || "kmt"; }
+  $("#cfg-ui_theme").addEventListener("change", e => applyTheme(e.target.value));
   function fill(cfg) {
+    applyTheme(cfg.ui_theme);
     for (const k of fields) {
       const el = $("#cfg-" + k);
       if (!el) continue;
@@ -237,7 +240,6 @@ App.pages.write = (() => {
     S.chatOn = on;
     $("#wr-hero").style.display = on ? "none" : "";
     $("#wr-chat").style.display = on ? "flex" : "none";
-    document.querySelector("main").classList.toggle("wide", on);
   }
   function scrollChat() { const c = $("#chat-msgs"); c.scrollTop = c.scrollHeight; }
   function addMsg(role, text) {
@@ -389,7 +391,7 @@ App.pages.write = (() => {
       renderChips();
       await makeOutline(m);
     } catch (e) { stage(m, ""); m.text.textContent = "出错了：" + e.message; }
-    finally { setBusy(false); }
+    finally { setBusy(false); saveSoon(); }
   }
   $("#hero-send").addEventListener("click", () => start($("#hero-input").value));
   enterToSend($("#hero-input"), () => start($("#hero-input").value));
@@ -402,11 +404,7 @@ App.pages.write = (() => {
     $("#check-list").innerHTML = ""; setStatus("#check-status"); setStatus("#doc-status");
     $("#wr-chat").classList.add("solo");
   }
-  $("#chat-new").addEventListener("click", () => {
-    if (S.busy) { toast("请先等当前步骤完成，或点“停止”"); return; }
-    if (S.stage === "written" && !confirm("开始新的写作？当前对话和右侧全文会清空，没导出的内容会丢失。")) return;
-    resetState(); showChat(false); $("#hero-input").value = ""; $("#hero-input").focus();
-  });
+  $("#chat-new").addEventListener("click", () => newWriting());
 
   /* ---------- 提纲 ---------- */
   async function makeOutline(m, instruction) {
@@ -473,7 +471,7 @@ App.pages.write = (() => {
     setBusy(true); S.stopped = false;
     try { await fn(m); }
     catch (e) { stage(m, ""); m.text.textContent = (m.text.textContent ? m.text.textContent + "\n" : "") + "出错了：" + e.message; }
-    finally { setBusy(false); }
+    finally { setBusy(false); saveSoon(); }
   }
 
   /* ---------- 写全文 ---------- */
@@ -510,7 +508,7 @@ App.pages.write = (() => {
         doc_ids: S.docIds, instruction: instruction || "", current_text: current },
         o => { if (o.t) box.textContent += o.t; if (o.done) final = o.text; });
       if (r.aborted) { st.textContent = "已停止"; if (!box.textContent.trim()) box.textContent = current; return false; }
-      box.textContent = final;
+      box.innerHTML = fmtBlock(final);
       st.textContent = "✔ " + final.length + " 字";
       return true;
     } catch (e) {
@@ -622,6 +620,53 @@ App.pages.write = (() => {
     });
   }
 
+
+  /* ---------- 公文格式显示：每行一段，按层级标题用对应字体（与导出 Word 一致） ---------- */
+  const H_RX = [[1, /^[一二三四五六七八九十]+、/], [2, /^[（(][一二三四五六七八九十]+[）)]/], [3, /^\d+[\.．、](?!\d)/], [4, /^[（(]\d+[）)]/]];
+  function headLevel(line) { for (const [l, rx] of H_RX) if (rx.test(line)) return l; return 0; }
+  function headEnd(line) {             // “（一）加强组织领导。正文……”只把标题部分设成标题字体
+    const m = /[。！？；：:]/.exec(line);
+    return m && m.index + 1 < line.length && m.index + 1 <= 60 ? m.index + 1 : line.length;
+  }
+  /* ranges: [{s, e, idx, c, title}]（在整段文字里的位置）→ HTML */
+  function fmtBlock(text, ranges) {
+    ranges = ranges || [];
+    const lines = String(text || "").split("\n");
+    let pos = 0, html = "";
+    lines.forEach((line, li) => {
+      const lvl = headLevel(line), hEnd = lvl ? headEnd(line) : 0;
+      const cls = "gw-p" + (lvl ? " gw-l" + lvl : "") + (pos === 0 && /^.{1,12}[：:]$/.test(line) ? " gw-salute" : "");
+      const cuts = new Set([0, line.length]);
+      if (lvl) cuts.add(hEnd);
+      ranges.forEach(r => { [r.s - pos, r.e - pos].forEach(x => { if (x > 0 && x < line.length) cuts.add(x); }); });
+      const pts = Array.from(cuts).sort((a, b) => a - b);
+      let inner = "";
+      const opened = new Set();
+      for (let k = 0; k < pts.length - 1; k++) {
+        const a = pts[k], b = pts[k + 1], seg = esc(line.slice(a, b));
+        const r = ranges.find(x => x.s <= pos + a && x.e >= pos + b);
+        let piece = r ? `<mark class="${r.c}"${opened.has(r.idx) ? "" : ` id="mk-${r.idx}"`} title="${esc(r.title || "")}">${seg}</mark>` : seg;
+        if (r) opened.add(r.idx);
+        if (lvl && a < hEnd) piece = `<span class="gw-h${lvl}">${piece}</span>`;
+        inner += piece;
+      }
+      html += `<div class="${cls}">${inner || "<br>"}</div>`;
+      pos += line.length + 1;
+    });
+    return html;
+  }
+  /* 在“按行拼接的文字”里，算出某个位置的偏移（选中批注用） */
+  function textOffset(block, node, off) {
+    const lines = Array.from(block.querySelectorAll(":scope > .gw-p"));
+    if (!lines.length) { const r = document.createRange(); r.selectNodeContents(block); r.setEnd(node, off); return r.toString().length; }
+    let base = 0;
+    for (const ln of lines) {
+      if (ln.contains(node) || ln === node) { const r = document.createRange(); r.selectNodeContents(ln); r.setEnd(node, off); return base + r.toString().length; }
+      base += ln.textContent.length + 1;
+    }
+    return base;
+  }
+
   /* ---------- 批注修改：选中文字 → 写意见 → 只改这一处 ---------- */
   const QUICK = ["更精炼", "更具体", "换个说法", "语气更严肃", "更有感染力", "补充数据占位"];
   $("#sel-quick").innerHTML = QUICK.map(q => `<button data-q="${q}">${q}</button>`).join("");
@@ -639,12 +684,11 @@ App.pages.write = (() => {
     const block = (node.nodeType === 1 ? node : node.parentElement).closest(".dsec-text");
     if (!block) { toast("一次只能选同一段落里的文字"); return; }
     if (S.busy) { toast("请先等当前步骤完成"); return; }
-    const pre = document.createRange();
-    pre.selectNodeContents(block); pre.setEnd(range.startContainer, range.startOffset);
-    const s = pre.toString().length, text = range.toString();
+    const s = textOffset(block, range.startContainer, range.startOffset);
+    const text = blockText(+block.id.replace("dsec-text-", "")).slice(s, textOffset(block, range.endContainer, range.endOffset));
     if (text.trim().length < 2) return;
     const i = +block.id.replace("dsec-text-", "");
-    SEL = { i, s, e: s + text.length, text, orig: block.textContent, instruction: "" };
+    SEL = { i, s, e: s + text.length, text, orig: blockText(i), instruction: "" };
     if (window.CSS && CSS.highlights && window.Highlight) CSS.highlights.set("xcl-sel", new Highlight(range.cloneRange()));
     const pop = $("#sel-pop");
     $("#sel-quote").textContent = text.length > 90 ? text.slice(0, 90) + "……" : text;
@@ -688,18 +732,19 @@ App.pages.write = (() => {
   });
   $("#sel-accept").addEventListener("click", () => {
     if (!SEL || SEL.result == null) return;
-    const block = $("#dsec-text-" + SEL.i), cur = block.textContent;
+    const block = $("#dsec-text-" + SEL.i), cur = blockText(SEL.i);
     let s = SEL.s;
     if (cur.slice(SEL.s, SEL.e) !== SEL.text) {
       s = cur.indexOf(SEL.text);
       if (s < 0) { setStatus("#sel-status", "err", "这段原文已经变动，请重新选中要改的文字。"); return; }
     }
-    block.textContent = cur.slice(0, s) + SEL.result + cur.slice(s + SEL.text.length);
+    block.innerHTML = fmtBlock(cur.slice(0, s) + SEL.result + cur.slice(s + SEL.text.length));
     const short = SEL.text.length > 40 ? SEL.text.slice(0, 40) + "……" : SEL.text;
     addMsg("user", `批注「${short}」：${SEL.instruction || "润色"}`);
     addMsg("ai", `已按批注修改“${S.parts[SEL.i].name}”里的这一处。`);
     hidePop();
     runCheck(false);
+    saveSoon();
     toast("已采用修改");
   });
 
@@ -716,15 +761,9 @@ App.pages.write = (() => {
       items.forEach((it, idx) => {
         if (it.start == null || it.start < start || it.end > end) return;
         if (used.some(r => it.start < r.end && it.end > r.start)) return;
-        used.push(it); ranges.push({ s: it.start - start, e: it.end - start, idx, c: cls[it.level] });
+        used.push(it); ranges.push({ s: it.start - start, e: it.end - start, idx, c: cls[it.level], title: it.message });
       });
-      ranges.sort((a, b) => a.s - b.s);
-      let html = "", pos = 0;
-      for (const r of ranges) {
-        html += esc(t.slice(pos, r.s)) + `<mark class="${r.c}" id="mk-${r.idx}" title="${esc(items[r.idx].message)}">${esc(t.slice(r.s, r.e))}</mark>`;
-        pos = r.e;
-      }
-      $("#dsec-text-" + bi).innerHTML = html + esc(t.slice(pos));
+      $("#dsec-text-" + bi).innerHTML = fmtBlock(t, ranges);
       offset = end + 1;
     });
   }
@@ -748,6 +787,7 @@ App.pages.write = (() => {
       }
       S.checkItems = items;
       renderMarks(items);
+      saveSoon();
       const c = t => items.filter(x => x.type === t).length;
       setStatus("#check-status", d.note ? "err" : "ok", (d.note ? d.note + "\n" : "") +
         `过时提法 ${c("outdated")} 处，待补充/待核实引用 ${c("placeholder")} 处，需人工核实 ${c("verify")} 处，数字日期 ${c("number")} 处` +
@@ -827,6 +867,116 @@ App.pages.write = (() => {
     } catch (e) { setStatus("#doc-status", "err", e.message); }
   });
 
+
+  /* ---------- 写作历史（左侧列表，每篇材料一条） ---------- */
+  let saveTimer = null, saving = Promise.resolve();
+  function snapshot() {
+    const msgs = $$("#chat-msgs .msg").map(el => el.classList.contains("user")
+      ? { role: "user", html: el.querySelector(".bubble").innerHTML }
+      : { role: "ai", html: el.querySelector(".msg-text").innerHTML, extra: el.querySelector(".msg-extra").innerHTML });
+    const hasDoc = $("#doc-body").style.display !== "none";
+    return {
+      form: S.form, refs: S.refs, docIds: S.docIds, refsLoaded: S.refsLoaded, outline: S.outline, parts: S.parts,
+      stage: S.stage, msgs, checkItems: S.checkItems,
+      doc: hasDoc ? { title: $("#doc-title").value, subtitle: $("#doc-subtitle").value, texts: allTexts() } : null,
+    };
+  }
+  function histTitle() {
+    if (S.form && S.form.title) return S.form.title;
+    const first = $("#chat-msgs .msg.user .bubble");
+    return first ? first.textContent.trim().slice(0, 30) : "未命名材料";
+  }
+  function saveSoon() {
+    if (!S.form && !$("#chat-msgs .msg")) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(flushSave, 1200);
+  }
+  function flushSave() {
+    clearTimeout(saveTimer); saveTimer = null;
+    if (!S.form && !$("#chat-msgs .msg")) return saving;
+    const body = { id: S.wid || null, title: histTitle(), state: snapshot() };
+    saving = saving.then(() => api("/api/writings/save", { body }).then(d => {
+      const isNew = !S.wid; S.wid = d.id; if (isNew) loadHistory(); else markActive();
+    }).catch(() => {}));
+    return saving;
+  }
+  $("#wr-chat").addEventListener("input", saveSoon);
+
+  function groupOf(t) {
+    const d = new Date(t.replace(" ", "T")), now = new Date();
+    const days = Math.floor((new Date(now.toDateString()) - new Date(d.toDateString())) / 86400000);
+    return days <= 0 ? "今天" : days === 1 ? "昨天" : days < 7 ? "前 7 天" : days < 30 ? "前 30 天" : "更早";
+  }
+  async function loadHistory() {
+    let list = [];
+    try { list = (await api("/api/writings")).writings; } catch (e) { return; }
+    let html = "", last = "";
+    for (const w of list) {
+      const g = groupOf(w.updated_at || w.created_at);
+      if (g !== last) { html += `<div class="hist-group">${g}</div>`; last = g; }
+      html += `<div class="hist-item" data-wid="${w.id}" title="${esc(w.title)}"><span class="hist-title">${esc(w.title)}</span>
+        <span class="hist-ops"><b data-hrename="${w.id}" title="改名">✎</b><b data-hdel="${w.id}" title="删除">🗑</b></span></div>`;
+    }
+    $("#hist-list").innerHTML = html || '<div class="hint" style="padding:8px">还没有写作记录。写过的材料会自动保存在这里。</div>';
+    markActive();
+  }
+  function markActive() { $$("#hist-list .hist-item").forEach(el => el.classList.toggle("active", +el.dataset.wid === S.wid)); }
+
+  async function newWriting() {
+    if (S.busy) { toast("请先等当前步骤完成，或点“停止”"); return; }
+    await flushSave();
+    resetState(); S.wid = null; showChat(false); markActive();
+    $("#hero-input").value = ""; $("#hero-input").focus();
+  }
+  async function openWriting(wid) {
+    if (S.busy) { toast("请先等当前步骤完成，或点“停止”"); return; }
+    if (wid === S.wid) return;
+    await flushSave();
+    let w;
+    try { w = await api("/api/writings/" + wid); } catch (e) { toast(e.message); return; }
+    const st = w.state || {};
+    resetState();
+    Object.assign(S, { wid: w.id, form: st.form || null, refs: st.refs || [], docIds: st.docIds || [], refsLoaded: !!st.refsLoaded,
+      outline: st.outline || "", parts: st.parts || [], stage: st.stage || "none", checkItems: st.checkItems || [] });
+    showChat(true);
+    for (const m of st.msgs || []) {
+      const el = addMsg(m.role);
+      if (m.role === "user") el.bubble.innerHTML = m.html; else { el.text.innerHTML = m.html; el.extra.innerHTML = m.extra || ""; }
+    }
+    if (S.form) renderChips();
+    if (st.doc && S.parts.length) {
+      buildDoc();
+      $("#doc-title").value = st.doc.title || ""; $("#doc-subtitle").value = st.doc.subtitle || "";
+      (st.doc.texts || []).forEach((t, i) => {
+        const b = $("#dsec-text-" + i); if (b) b.innerHTML = fmtBlock(t);
+        const stEl = $("#dsec-st-" + i); if (stEl) stEl.textContent = t ? "✔ " + t.length + " 字" : "未写";
+      });
+      if (S.checkItems.length || docText()) runCheck(false);
+    }
+    markActive(); scrollChat();
+  }
+  $("#hist-new").addEventListener("click", newWriting);
+  $("#hist-list").addEventListener("click", async e => {
+    const del = e.target.dataset && e.target.dataset.hdel, ren = e.target.dataset && e.target.dataset.hrename;
+    if (del) {
+      if (!confirm("删除这条写作记录？对话和全文都会删除，不能恢复。（已导出的 Word 不受影响）")) return;
+      await api("/api/writings/" + del, { method: "DELETE" });
+      if (+del === S.wid) { resetState(); S.wid = null; showChat(false); }
+      loadHistory(); return;
+    }
+    if (ren) {
+      const item = e.target.closest(".hist-item"), span = item.querySelector(".hist-title");
+      const inp = document.createElement("input"); inp.type = "text"; inp.value = span.textContent; inp.className = "hist-rename";
+      span.replaceWith(inp); inp.focus(); inp.select();
+      const done = async ok => { if (ok && inp.value.trim()) await api(`/api/writings/${ren}/rename`, { body: { title: inp.value.trim() } }); loadHistory(); };
+      inp.addEventListener("keydown", ev => { if (ev.key === "Enter" && !ev.isComposing) done(true); if (ev.key === "Escape") done(false); });
+      inp.addEventListener("blur", () => done(true));
+      return;
+    }
+    const item = e.target.closest(".hist-item");
+    if (item && !e.target.closest("input")) openWriting(+item.dataset.wid);
+  });
+
   return {
     onShow() {
       const cur = $("#w-doc_type").value;
@@ -835,10 +985,11 @@ App.pages.write = (() => {
       $$("#hero-examples button").forEach(b => b.addEventListener("click", () => {
         $("#hero-input").value = b.textContent; $("#hero-input").focus();
       }));
-      document.querySelector("main").classList.toggle("wide", S.chatOn);
+      document.querySelector("main").classList.add("wide");
+      loadHistory();
       if (!S.chatOn) setTimeout(() => $("#hero-input").focus(), 50);
     },
-    onHide() { document.querySelector("main").classList.remove("wide"); },
+    onHide() { flushSave(); document.querySelector("main").classList.remove("wide"); },
   };
 })();
 
