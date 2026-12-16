@@ -26,12 +26,12 @@
     <!-- 首页：一句话开始 -->
     <div id="wr-hero" class="hero">
       <h2 class="hero-title">今天要写什么材料？</h2>
-      <div class="hero-sub">说一句话就能开始，比如场合、对象、大概多少字。本单位的数据和案例可以现在加，也可以稍后在对话里补充。</div>
+      <div class="hero-sub">说一句话就能开始，比如场合、对象、大概多少字。本单位的数据和案例可以现在加（点“＋添加素材”或把文件拖进来），也可以稍后在对话里补充。</div>
       <div class="composer big">
         <div class="attach-list" id="hero-attach"></div>
         <textarea id="hero-input" rows="3" placeholder="例如：我要写集体廉政谈话暨警示教育大会上的讲话稿，面向全局干部，3000字左右"></textarea>
         <div class="composer-bar">
-          <button class="btn gray small" data-attach="hero" title="添加素材：docx、pdf、txt">＋ 添加素材</button>
+          <button class="btn gray small" data-attach="hero" title="添加素材：docx、doc、wps、pdf、ofd、txt，也可以直接把文件拖进来">＋ 添加素材</button>
           <span class="flex"></span>
           <span class="hint">Enter 发送，Shift+Enter 换行</span>
           <button class="btn" id="hero-send">开始写</button>
@@ -65,7 +65,7 @@
           <div class="attach-list" id="chat-attach"></div>
           <textarea id="chat-input" rows="2" placeholder="说说修改意见或补充素材，如“第二部分多写点案例”“开头再简短些”"></textarea>
           <div class="composer-bar">
-            <button class="btn gray small" data-attach="chat" title="添加素材：docx、pdf、txt">＋ 添加素材</button>
+            <button class="btn gray small" data-attach="chat" title="添加素材：docx、doc、wps、pdf、ofd、txt，也可以直接把文件拖进来">＋ 添加素材</button>
             <span class="flex"></span>
             <button class="btn gray small" id="chat-stop" style="display:none">■ 停止</button>
             <button class="btn small" id="chat-send">发送</button>
@@ -99,7 +99,7 @@
         </div>
       </div>
     </div>
-    <input type="file" id="attach-file" multiple accept=".docx,.pdf,.txt" style="display:none">
+    <input type="file" id="attach-file" multiple accept=".docx,.doc,.wps,.pdf,.ofd,.txt" style="display:none">
     <!-- 批注修改：选中文字后弹出 -->
     <div class="sel-pop" id="sel-pop" style="display:none">
       <div class="sel-quote" id="sel-quote"></div>
@@ -126,8 +126,8 @@
       <div class="form-row"><label>标记</label>
         <div class="field"><label><input type="checkbox" id="imp-good"> 标记为好稿</label>
           &nbsp;&nbsp;<label><input type="checkbox" id="imp-final"> 标记为定稿</label></div></div>
-      <div class="drop-zone" id="drop-zone">把文件拖到这里，或者<b>点这里选择文件</b>（可多选；支持 docx、pdf、txt）
-        <input type="file" id="imp-files" multiple accept=".docx,.pdf,.txt,.doc,.wps" style="display:none"></div>
+      <div class="drop-zone" id="drop-zone">把文件拖到这里，或者<b>点这里选择文件</b>（可多选；支持 docx、doc、wps、pdf、ofd、txt）
+        <input type="file" id="imp-files" multiple accept=".docx,.doc,.wps,.pdf,.ofd,.txt" style="display:none"></div>
       <div class="status" id="imp-status"></div>
       <div id="imp-results"></div>
     </div>

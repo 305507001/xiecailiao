@@ -9,8 +9,8 @@ from . import config, db, splitter
 from .llm import LLMClient, LLMError
 from .tokenizer import tokenize
 
-SUPPORTED = (".docx", ".pdf", ".txt")
-NEED_CONVERT = (".doc", ".wps", ".wpt", ".dot", ".rtf")
+SUPPORTED = (".docx", ".pdf", ".txt", ".ofd", ".doc", ".wps")
+NEED_CONVERT = (".wpt", ".dot", ".rtf")
 
 # 增删稿子时通知检索索引：fn(event, doc_id)，event 为 "add" / "remove" / "update"
 listeners = []
@@ -31,10 +31,14 @@ def extract_text(filename, data):
     if ext in NEED_CONVERT:
         raise ImportProblem("这是旧格式文件，请先用 WPS 或 Word 打开，“另存为”docx 格式后再导入")
     if ext not in SUPPORTED:
-        raise ImportProblem("不支持这种文件，只能导入 docx、pdf、txt")
+        raise ImportProblem("不支持这种文件，只能导入 docx、doc、wps、pdf、ofd、txt")
     try:
         if ext == ".docx":
             return _docx_text(data)
+        if ext in (".doc", ".wps"):
+            return _doc_text(data, ext)
+        if ext == ".ofd":
+            return _ofd_text(data)
         if ext == ".pdf":
             return _pdf_text(data)
         return _txt_text(data)
@@ -77,7 +81,14 @@ def _pdf_text(data):
             lines.append(ln)
     if not lines:
         raise ImportProblem("PDF 里没有可复制的文字（可能是扫描件），请换 docx 或 txt")
-    # PDF 每行是折行，按句末标点和层级标题重新合段
+    return _merge_lines(lines)
+
+
+PAGE_NO = re.compile(r"[—\-－\s]*\d+[—\-－\s]*")
+
+
+def _merge_lines(lines):
+    """版式文件（PDF、OFD）每行是折行，按句末标点和层级标题重新合段。"""
     paras, cur = [], ""
     for ln in lines:
         if cur and (splitter.heading_level(ln) or cur.endswith(("。", "！", "？", "：", "”")) or len(cur) < 25):
@@ -88,6 +99,155 @@ def _pdf_text(data):
     if cur:
         paras.append(cur)
     return "\n".join(paras)
+
+
+def _doc_text(data, ext=".doc"):
+    """Word 97-2003 二进制 .doc（很多旧 .wps 也是同样结构）：读 FIB → 表流里的 CLX 片段表 → 正文文字。
+    只取正文（不含页眉页脚、脚注），去掉域代码，保留域结果。"""
+    import struct
+
+    import olefile
+
+    convert = "请用 WPS 或 Word 打开，“另存为”docx 后再导入"
+    if not olefile.isOleFile(io.BytesIO(data)):
+        if data[:2] == b"PK":
+            raise ImportProblem("这个文件其实是 docx 格式，请把扩展名改成 .docx 后再导入")
+        raise ImportProblem("无法识别这个旧格式文件，" + convert)
+    ole = olefile.OleFileIO(io.BytesIO(data))
+    try:
+        if not ole.exists("WordDocument"):
+            raise ImportProblem("这个文件不是 Word 兼容格式，" + convert)
+        wd = ole.openstream("WordDocument").read()
+        if len(wd) < 0x1AA or struct.unpack_from("<H", wd, 0)[0] != 0xA5EC:
+            raise ImportProblem("文件格式太旧或已损坏，" + convert)
+        flags = struct.unpack_from("<H", wd, 0x0A)[0]
+        if flags & 0x0100:
+            raise ImportProblem("文件加了密码，无法读取")
+        table_name = "1Table" if flags & 0x0200 else "0Table"
+        if not ole.exists(table_name):
+            raise ImportProblem("文件已损坏，" + convert)
+        table = ole.openstream(table_name).read()
+        ccp_text = struct.unpack_from("<i", wd, 0x4C)[0]          # 正文字符数
+        fc_clx, lcb_clx = struct.unpack_from("<II", wd, 0x1A2)
+        clx = table[fc_clx:fc_clx + lcb_clx]
+    finally:
+        ole.close()
+
+    # CLX：先跳过若干 Prc（0x01），再是 Pcdt（0x02）
+    i = 0
+    while i < len(clx) and clx[i] == 0x01:
+        i += 3 + struct.unpack_from("<H", clx, i + 1)[0]
+    if i >= len(clx) or clx[i] != 0x02:
+        raise ImportProblem("文件结构无法识别，" + convert)
+    lcb = struct.unpack_from("<I", clx, i + 1)[0]
+    plc = clx[i + 5:i + 5 + lcb]
+    n = (lcb - 4) // 12
+    cps = struct.unpack_from(f"<{n + 1}i", plc, 0)
+    out, total = [], 0
+    for k in range(n):
+        pcd = plc[(n + 1) * 4 + k * 8:(n + 1) * 4 + k * 8 + 8]
+        fc = struct.unpack_from("<I", pcd, 2)[0]
+        count = cps[k + 1] - cps[k]
+        if count <= 0:
+            continue
+        if fc & 0x40000000:                     # 压缩：每字 1 字节（西文）
+            start = (fc & 0x3FFFFFFF) // 2
+            piece = wd[start:start + count].decode("cp1252", "replace")
+        else:                                    # 未压缩：UTF-16（中文文档基本都是这种）
+            piece = wd[fc:fc + count * 2].decode("utf-16-le", "replace")
+        out.append(piece)
+        total += count
+        if ccp_text and total >= ccp_text:
+            break
+    text = "".join(out)[:ccp_text] if ccp_text > 0 else "".join(out)
+
+    # 域：\x13 域代码 \x14 域结果 \x15 —— 去掉代码，保留结果（支持嵌套）
+    res, stack = [], []
+    for ch in text:
+        if ch == "\x13":
+            stack.append(True)          # True = 正在域代码里
+        elif ch == "\x14":
+            if stack:
+                stack[-1] = False
+        elif ch == "\x15":
+            if stack:
+                stack.pop()
+        elif not (stack and stack[-1]):
+            res.append(ch)
+    text = "".join(res)
+    text = text.replace("\r", "\n").replace("\x0b", "\n").replace("\x0c", "\n").replace("\x07", "　")
+    text = re.sub(r"[\x00-\x06\x08\x0e-\x1f]", "", text)
+    if len(text.strip()) < 5:
+        raise ImportProblem("没有读到文字，" + convert)
+    return text
+
+
+def _ofd_text(data):
+    """OFD（GB/T 33190）：压缩包里的 XML。按 OFD.xml → Document.xml → 各页 Content.xml 读文字对象，
+    按坐标排成行，再合成段落。"""
+    import posixpath
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ImportProblem("不是有效的 OFD 文件") from None
+    names = {n.lstrip("/"): n for n in z.namelist()}
+
+    def read(path):
+        path = posixpath.normpath(path.lstrip("/"))
+        if path not in names:
+            raise ImportProblem(f"OFD 文件结构不完整（缺少 {path}）")
+        return ET.fromstring(z.read(names[path]))
+
+    def local(tag):
+        return tag.rsplit("}", 1)[-1]
+
+    def first_text(root, name):
+        for el in root.iter():
+            if local(el.tag) == name and (el.text or "").strip():
+                return el.text.strip()
+        return ""
+
+    doc_root = first_text(read("OFD.xml"), "DocRoot")
+    if not doc_root:
+        raise ImportProblem("OFD 文件结构不完整（找不到文档入口）")
+    doc = read(doc_root)
+    base = posixpath.dirname(doc_root.lstrip("/"))
+    lines = []
+    for page in (el for el in doc.iter() if local(el.tag) == "Page"):
+        loc = page.get("BaseLoc") or ""
+        if not loc:
+            continue
+        path = loc.lstrip("/") if loc.startswith("/") else posixpath.join(base, loc)
+        content = read(path)
+        chars = []          # (y, x, 文字)
+        for obj in content.iter():
+            if local(obj.tag) != "TextObject":
+                continue
+            try:
+                bx, by = [float(v) for v in (obj.get("Boundary") or "0 0 0 0").split()[:2]]
+            except ValueError:
+                bx = by = 0.0
+            for tc in obj:
+                if local(tc.tag) == "TextCode" and tc.text:
+                    chars.append((by + float(tc.get("Y") or 0), bx + float(tc.get("X") or 0), tc.text))
+        chars.sort()
+        row, row_y = [], None
+        for y, x, t in chars:
+            if row_y is not None and abs(y - row_y) > 2.0:      # 单位是毫米，同一行的纵坐标差不超过 2mm
+                lines.append("".join(t for _, t in sorted(row)))
+                row = []
+            if not row:
+                row_y = y
+            row.append((x, t))
+        if row:
+            lines.append("".join(t for _, t in sorted(row)))
+    lines = [ln.strip() for ln in lines if ln.strip() and not PAGE_NO.fullmatch(ln.strip())]
+    if not lines:
+        raise ImportProblem("OFD 里没有可复制的文字（可能是扫描件），请换 docx 或 txt")
+    return _merge_lines(lines)
 
 
 def _txt_text(data):

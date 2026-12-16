@@ -2,6 +2,7 @@
 import sqlite3
 import threading
 import urllib.parse
+import webbrowser
 
 from . import chat, checker, config, paths, splitter, updater, usage, docx_export, generations, library, search, stylecard, terms, writer
 from .llm import LLMClient, LLMError
@@ -288,6 +289,18 @@ def export_jsonl(req):
     return Response(("\n".join(lines) + "\n").encode("utf-8"), "application/x-ndjson; charset=utf-8",
                     {"Content-Disposition": "attachment; filename=\"train.jsonl\"; filename*=UTF-8''"
                      + urllib.parse.quote("训练数据.jsonl")})
+
+
+@router.route("POST", "/api/open_search")
+def open_search(req):
+    """在用户的默认浏览器里打开搜索（只拼接百度/必应的搜索网址，不接受任意网址）。"""
+    d = req.json()
+    text = (d.get("text") or "").strip()
+    if not text:
+        raise HTTPError(400, "没有要搜索的内容")
+    url = checker.search_url(text, "bing" if d.get("engine") == "bing" else "baidu")
+    webbrowser.open(url)
+    return {"ok": True, "url": url}
 
 
 # ---------------- 导出 Word ----------------

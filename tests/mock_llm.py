@@ -95,8 +95,9 @@ def _reply(messages, body):
         return "（模拟）" + part + "部分正文。"
     if task.startswith("列出需核实"):
         return json.dumps({"items": [
-            {"text": "习近平新时代中国特色社会主义思想", "kind": "政治提法", "reason": "请核对规范表述"},
-            {"text": "两手抓、两手都要硬", "kind": "口号", "reason": "请核实出处"},
+            {"text": "习近平新时代中国特色社会主义思想", "kind": "政治提法", "scope": "public", "reason": "请核对规范表述"},
+            {"text": "两手抓、两手都要硬", "kind": "口号", "scope": "public", "reason": "请核实出处"},
+            {"text": "全年召开党组会议24次", "kind": "本单位会议", "scope": "internal", "reason": "请核实次数"},
         ]}, ensure_ascii=False)
     if task.startswith("风格卡"):
         return STYLE_CARD

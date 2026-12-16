@@ -55,6 +55,24 @@ class TestChat(unittest.TestCase):
         prompt = self.mock.requests[-1]["body"]["messages"][1]["content"]
         self.assertIn("【修改意见】\n更具体", prompt)
 
+    def test_search_url_and_scope(self):
+        from app import checker
+        u = checker.search_url("没有网络安全就没有国家安全，没有信息化就没有现代化")
+        self.assertEqual(urllib.parse.unquote(u.split("wd=")[1]), '"没有网络安全就没有国家安全，没有信息化就没有现代化"')
+        long = "要坚持以人民为中心的发展思想，把人民对美好生活的向往作为奋斗目标，扎实推进共同富裕"
+        self.assertEqual(checker.search_query_text(long), "要坚持以人民为中心的发展思想")   # 超过 30 字截在标点处
+        self.assertIn("site:people.com.cn", urllib.parse.unquote(checker.search_url("两手抓", "bing")))
+        items = self.app.post("/api/check", {"text": "全年召开党组会议24次，坚持两手抓、两手都要硬。"})[1]["items"]
+        scopes = {x["text"]: x["scope"] for x in items if x["type"] == "verify"}
+        self.assertEqual(scopes["两手抓、两手都要硬"], "public")
+        self.assertEqual(scopes["全年召开党组会议24次"], "internal")
+        # 加入提法库（规范）后变成“已核实”
+        self.app.post("/api/terms", {"term": "两手抓、两手都要硬", "status": "规范", "note": "邓小平同志提出"})
+        items = self.app.post("/api/check", {"text": "全年召开党组会议24次，坚持两手抓、两手都要硬。"})[1]["items"]
+        v = [x for x in items if x["text"] == "两手抓、两手都要硬"][0]
+        self.assertEqual((v["type"], v["level"]), ("verified", "green"))
+        self.assertIn("邓小平同志提出", v["message"])
+
     def test_rules_fallback_and_extract(self):
         f = chat.rule_intent("帮我写一篇主题教育心得体会，2000字", config.DEFAULT_DOC_TYPES)
         self.assertEqual((f["doc_type"], f["word_count"]), ("心得体会", 2000))

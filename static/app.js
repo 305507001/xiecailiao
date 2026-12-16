@@ -117,6 +117,25 @@ function docTypeOptions(selected, extra) {
   return html;
 }
 
+/* ============ 拖放文件 ============ */
+function hasFiles(e) { return e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"); }
+// 文件拖到页面其他地方时什么也不做（否则窗口会直接打开那个文件，把程序页面替换掉）
+window.addEventListener("dragover", e => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener("drop", e => { if (hasFiles(e)) e.preventDefault(); });
+function enableFileDrop(el, onFiles, hint) {
+  if (!el) return;
+  let depth = 0;
+  if (hint) el.dataset.dropHint = hint;
+  el.addEventListener("dragenter", e => { if (!hasFiles(e)) return; e.preventDefault(); depth++; el.classList.add("drop-over"); });
+  el.addEventListener("dragover", e => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
+  el.addEventListener("dragleave", e => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) el.classList.remove("drop-over"); });
+  el.addEventListener("drop", e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); e.stopPropagation(); depth = 0; el.classList.remove("drop-over");
+    onFiles(e.dataTransfer.files);
+  });
+}
+
 /* ============ 页面切换 ============ */
 function showPage(name) {
   if (name !== "write" && App.pages.write && App.pages.write.onHide) App.pages.write.onHide();
@@ -272,17 +291,25 @@ App.pages.write = (() => {
   /* ---------- 添加素材 ---------- */
   let attachTarget = "hero";
   $$("[data-attach]").forEach(b => b.addEventListener("click", () => { attachTarget = b.dataset.attach; $("#attach-file").click(); }));
-  $("#attach-file").addEventListener("change", async () => {
-    const t = attachTarget;
-    for (const f of Array.from($("#attach-file").files)) {
+  async function addAttachFiles(t, files) {
+    files = Array.from(files || []);
+    if (!files.length) return;
+    toast(`正在读取 ${files.length} 个文件……`);
+    for (const f of files) {
       try {
         const d = await api("/api/extract_text", { body: f, raw: true, headers: { "X-Filename": encodeURIComponent(f.name) } });
         S.attach[t].push(d);
       } catch (e) { toast(e.message); }
     }
-    $("#attach-file").value = "";
     renderAttach(t);
+  }
+  $("#attach-file").addEventListener("change", async () => {
+    await addAttachFiles(attachTarget, $("#attach-file").files);
+    $("#attach-file").value = "";
   });
+  // 把文件拖到首页输入框或对话栏上，就加为素材
+  enableFileDrop($("#wr-hero .composer"), files => addAttachFiles("hero", files), "松开即可添加为素材");
+  enableFileDrop($(".chat-col"), files => addAttachFiles("chat", files), "松开即可添加为素材");
   function renderAttach(t) {
     $("#" + t + "-attach").innerHTML = S.attach[t].map((a, i) =>
       `<span class="attach-chip">📎 ${esc(a.file)}（${a.chars}字）<b data-rm="${t}:${i}" title="移除">✕</b></span>`).join("");
@@ -678,7 +705,7 @@ App.pages.write = (() => {
 
   /* ---------- 核对、导出、复制、定稿 ---------- */
   function renderMarks(items) {
-    const cls = { red: "outdated", yellow: "number", orange: "placeholder", blue: "verify" };
+    const cls = { red: "outdated", yellow: "number", orange: "placeholder", blue: "verify", green: "verified" };
     let offset = 0;
     const used = [];
     S.parts.forEach((_, bi) => {
@@ -713,32 +740,64 @@ App.pages.write = (() => {
       const d = await api("/api/check", { body: { text, use_llm: full } });
       let items = d.items;
       if (!full) {
-        const old = (S.checkItems || []).filter(x => x.type === "verify");
+        const old = (S.checkItems || []).filter(x => x.type === "verify" || x.type === "verified");
         const kept = old.map(x => { const i = text.indexOf(x.text); return Object.assign({}, x, { start: i >= 0 ? i : null, end: i >= 0 ? i + x.text.length : null }); })
           .filter(x => x.start != null);
-        const order = { red: 0, orange: 1, blue: 2, yellow: 3 };
+        const order = { red: 0, orange: 1, blue: 2, yellow: 3, green: 4 };
         items = items.concat(kept).sort((a, b) => order[a.level] - order[b.level] || (a.start ?? 1e9) - (b.start ?? 1e9));
       }
       S.checkItems = items;
       renderMarks(items);
       const c = t => items.filter(x => x.type === t).length;
       setStatus("#check-status", d.note ? "err" : "ok", (d.note ? d.note + "\n" : "") +
-        `过时提法 ${c("outdated")} 处，待补充/待核实引用 ${c("placeholder")} 处，需人工核实 ${c("verify")} 处，数字日期 ${c("number")} 处。` +
+        `过时提法 ${c("outdated")} 处，待补充/待核实引用 ${c("placeholder")} 处，需人工核实 ${c("verify")} 处，数字日期 ${c("number")} 处` +
+        (c("verified") ? `，已核实 ${c("verified")} 处。` : "。") +
         (full ? "" : "\n（改动后只做了本地核对；“需人工核实”沿用上次结果，想重新请模型核对点“重新核对”。）"));
       $("#check-list").innerHTML = items.map((it, i) => `<div class="check-item ${it.level}" data-i="${i}">
-        <b>${esc(it.text)}</b><div class="hint">${esc(it.message)}${it.start == null ? "（原文中未找到）" : ""}</div></div>`).join("")
+        <b>${esc(it.text)}</b><div class="hint">${esc(it.message)}${it.start == null ? "（原文中未找到）" : ""}</div>
+        ${it.type === "verify" && it.scope === "public" ? `<div class="search-btns">
+          <button class="btn gray small" data-search="baidu" title="在浏览器里用百度整句搜索">百度搜</button>
+          <button class="btn gray small" data-search="bing" title="在浏览器里用必应搜索，只看人民网、新华网、求是网、共产党员网、中国政府网">必应搜（权威网站）</button>
+        </div>` : ""}${it.type === "verify" ? `<div class="search-btns"><button class="btn gray small" data-ok="1" title="核实无误后点这里，以后再出现就不用再查">✔ 已核实，加入提法库</button></div>` : ""}</div>`).join("")
         || '<div class="hint">没有发现问题。仍请人工通读审定。</div>';
     } catch (e) { setStatus("#check-status", "err", e.message); }
   }
-  $("#check-list").addEventListener("click", e => {
+  $("#check-list").addEventListener("click", async e => {
     const el = e.target.closest(".check-item");
     if (!el) return;
+    if (e.target.dataset && e.target.dataset.ok) { markVerified(S.checkItems[+el.dataset.i]); return; }
+    const engine = e.target.dataset && e.target.dataset.search;
+    if (engine) {
+      const it = S.checkItems[+el.dataset.i];
+      try { await api("/api/open_search", { body: { text: it.text, engine } }); toast("已在浏览器里打开搜索"); }
+      catch (err) { toast(err.message); }
+      return;
+    }
     const mk = $("#mk-" + el.dataset.i);
     if (!mk) { toast("原文已修改或未找到，请点“重新核对”"); return; }
     mk.scrollIntoView({ behavior: "smooth", block: "center" });
     mk.classList.add("flash"); setTimeout(() => mk.classList.remove("flash"), 1500);
   });
   $("#doc-recheck").addEventListener("click", () => runCheck(true));
+  function markVerified(it) {
+    openModal(`<h2>已核实，加入提法库</h2>
+      <div class="hint">加入后，这条表述以后再出现会显示为“已核实”，不再让你查。</div>
+      <div class="form-row"><label>表述</label><div class="field"><input type="text" id="vf-term" value="${esc(it.text)}"></div></div>
+      <div class="form-row"><label>出处（可选）</label><div class="field"><input type="text" id="vf-note" placeholder="如：2014年2月27日中央网络安全和信息化领导小组第一次会议，人民网"></div></div>
+      <button class="btn" id="vf-save">加入提法库</button><button class="btn gray" onclick="closeModal()">取消</button>`);
+    $("#vf-save").addEventListener("click", async () => {
+      const term = $("#vf-term").value.trim(), note = $("#vf-note").value.trim() || "已核实";
+      if (!term) return;
+      try {
+        await api("/api/terms", { body: { term, status: "规范", note } });
+        closeModal();
+        S.checkItems.forEach(x => { if (x.type === "verify" && (x.text.includes(term) || term.includes(x.text))) {
+          x.type = "verified"; x.level = "green"; x.message = "已核实（提法库）：" + note; } });
+        toast("已加入提法库");
+        runCheck(false);
+      } catch (e) { alert(e.message); }
+    });
+  }
   $("#doc-copy").addEventListener("click", async () => {
     const text = [$("#doc-title").value, docText()].filter(Boolean).join("\n");
     try { await navigator.clipboard.writeText(text); }
@@ -813,9 +872,7 @@ App.pages.library = (() => {
   }
   drop.addEventListener("click", () => input.click());
   input.addEventListener("change", () => importFiles(input.files));
-  drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over"); });
-  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("over"); importFiles(e.dataTransfer.files); });
+  enableFileDrop(drop, importFiles, "松开即可导入");
 
   async function load() {
     const qs = new URLSearchParams({ doc_type: $("#lib-type").value, year: $("#lib-year").value,
