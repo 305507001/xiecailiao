@@ -290,9 +290,13 @@ def apply():
         with open(script, "w", encoding="utf-8-sig") as f:
             f.write(tpl.format(pid=os.getpid(), zip=q(zip_path), app=q(app), work=q(work),
                                       exe=q(os.path.basename(sys.executable))))
-        flags = 0x00000008 | 0x00000200 | 0x08000000   # DETACHED_PROCESS | NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        # 注意：不能加 DETACHED_PROCESS（0x8），否则 PowerShell 根本不会运行（在 Windows 上实测）。
+        # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW：隐藏运行，程序退出后它继续执行。
+        flags = 0x00000200 | 0x08000000
+        log = open(os.path.join(work, "update-spawn.log"), "ab")
         subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
-                          "-File", script], creationflags=flags, close_fds=True)
+                          "-File", script], creationflags=flags, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
     # 稍等让前端收到回应，再退出
     threading.Thread(target=_exit_soon, daemon=True).start()
     return {"ok": True, "message": "正在安装，程序会自动重新打开……"}

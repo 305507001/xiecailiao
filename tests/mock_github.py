@@ -1,6 +1,6 @@
 """模拟 GitHub Releases 接口，测试在线更新用。
 
-    python tests/mock_github.py 18090 版本号 安装包.zip   （手动实测时用）
+    python -m tests.mock_github 18090 版本号 安装包1 [安装包2 ...]   （手动实测、Windows 打包验证时用）
 """
 import hashlib
 import json
@@ -77,9 +77,12 @@ class MockGitHub:
 
 
 if __name__ == "__main__":
-    port, tag, path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
-    with open(path, "rb") as f:
-        data = f.read()
-    m = MockGitHub(port, tag, {os.path.basename(path): data}, notes="（模拟）新增批注修改功能")
+    # python -m tests.mock_github 端口 版本号 安装包1 [安装包2 ...]（按文件名作为发布附件名）
+    port, tag, paths = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
+    files = {}
+    for path in paths:
+        with open(path, "rb") as f:
+            files[os.path.basename(path)] = f.read()
+    m = MockGitHub(port, tag, files, notes="（模拟）新版本")
     print(f"模拟 GitHub 已启动：{m.url}  版本 {tag}")
     m.httpd.serve_forever()

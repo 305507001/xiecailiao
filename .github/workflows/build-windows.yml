@@ -123,3 +123,76 @@ jobs:
           name: xiecailiao-setup
           path: dist-installer/xiecailiao-setup.exe
           retention-days: 30
+
+      # ---------- 在线更新端到端：当前版本 → 假的新版本 9.9.9（模拟 GitHub），安装版和解压版各走一遍 ----------
+      - name: Build a fake newer release (9.9.9)
+        run: |
+          New-Item -ItemType Directory -Force e2e, e2e\rel | Out-Null
+          Copy-Item dist-installer\xiecailiao-setup.exe e2e\cur-setup.exe
+          Copy-Item -Recurse dist\写材料助手 e2e\cur-portable
+          (Get-Content app\version.py -Raw -Encoding utf8) -replace '__version__ = ".*"', '__version__ = "9.9.9"' | Set-Content app\version.py -Encoding utf8
+          cmd /c "打包exe.bat <nul"; if ($LASTEXITCODE -ne 0) { throw "rebuild failed" }
+          cmd /c "打包安装程序.bat <nul"; if ($LASTEXITCODE -ne 0) { throw "rebuild installer failed" }
+          Copy-Item dist-installer\xiecailiao-setup.exe e2e\rel\xiecailiao-setup.exe
+          .venv\Scripts\python.exe -c "import os,zipfile; z=zipfile.ZipFile(r'e2e\rel\xiecailiao-windows.zip','w',zipfile.ZIP_DEFLATED); [z.write(os.path.join(r,f), os.path.relpath(os.path.join(r,f),'dist')) for r,_,fs in os.walk('dist') for f in fs]; z.close()"
+          git checkout -- app/version.py
+          Get-ChildItem e2e\rel | Select-Object Name, Length
+
+      - name: Online update end-to-end (installed and portable)
+        run: |
+          $gh = Start-Process .venv\Scripts\python.exe -ArgumentList '-m','tests.mock_github','18090','v9.9.9','e2e\rel\xiecailiao-setup.exe','e2e\rel\xiecailiao-windows.zip' -PassThru -WindowStyle Hidden
+          Start-Sleep 4
+          $env:XCL_UPDATE_API = 'http://127.0.0.1:18090'
+
+          function Test-Update([string]$exe, [string]$expectAsset, [string]$label) {
+            $dir = Split-Path $exe
+            $base = 'http://127.0.0.1:18766'
+            $app = Start-Process -FilePath $exe -ArgumentList '--no-browser','--port','18766' -PassThru
+            for ($i = 0; $i -lt 60; $i++) { try { Invoke-WebRequest "$base/" -UseBasicParsing -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep 1 } }
+            $cfg = Invoke-RestMethod "$base/api/config"
+            Write-Host "[$label] running version: $($cfg.version)"
+            $body = [Text.Encoding]::UTF8.GetBytes('{"term":"升级测试提法","status":"规范","note":"e2e"}')
+            Invoke-RestMethod -Method Post "$base/api/terms" -Body $body -ContentType 'application/json' | Out-Null
+            $c = Invoke-RestMethod "$base/api/update/check"
+            Write-Host "[$label] check: $($c.message) | asset: $($c.release.asset.name)"
+            if (-not $c.has_update -or $c.release.asset.name -ne $expectAsset) { throw "[$label] wrong check result" }
+            Invoke-RestMethod -Method Post "$base/api/update/download" -Body '{}' -ContentType 'application/json' | Out-Null
+            for ($i = 0; $i -lt 120; $i++) { $s = Invoke-RestMethod "$base/api/update/status"; if ($s.phase -ne 'downloading') { break }; Start-Sleep 1 }
+            Write-Host "[$label] download: $($s.phase) $($s.message)"
+            if ($s.phase -ne 'ready') { throw "[$label] download failed" }
+            Invoke-RestMethod -Method Post "$base/api/update/apply" -Body '{}' -ContentType 'application/json' | Out-Null
+            $app.WaitForExit(30000) | Out-Null
+            $log = Join-Path $dir 'data\startup.log'
+            $ok = $false
+            for ($i = 0; $i -lt 150; $i++) {
+              Start-Sleep 1
+              if (Test-Path $log) { $t = Get-Content $log -Raw -Encoding utf8; if ($t -match '写材料助手 9\.9\.9' -and $t -match '窗口页面加载完成') { $ok = $true; break } }
+            }
+            Write-Host "---- [$label] update.log"; Get-Content (Join-Path $dir 'data\update\update.log') -Encoding utf8 -ErrorAction SilentlyContinue
+            Write-Host "---- [$label] update-spawn.log"; Get-Content (Join-Path $dir 'data\update\update-spawn.log') -ErrorAction SilentlyContinue
+            Write-Host "---- [$label] startup.log"; Get-Content $log -Encoding utf8 -ErrorAction SilentlyContinue
+            if (-not $ok) { throw "[$label] relaunched 9.9.9 not detected" }
+            Start-Sleep 2
+            $proc = Get-Process | Where-Object { $_.Path -eq $exe } | Select-Object -First 1
+            $port = ((Get-Content $log -Encoding utf8 | Select-String 'http://127\.0\.0\.1:(\d+)/').Matches | Select-Object -Last 1).Groups[1].Value
+            $cfg = Invoke-RestMethod "http://127.0.0.1:$port/api/config"
+            $kept = (Invoke-RestMethod "http://127.0.0.1:$port/api/terms").terms | Where-Object { $_.term -eq '升级测试提法' }
+            Write-Host "[$label] after update: version $($cfg.version), responding $($proc.Responding), data kept $([bool]$kept)"
+            if ($cfg.version -ne '9.9.9' -or -not $kept -or -not $proc.Responding) { throw "[$label] post-update check failed" }
+            Stop-Process -Id $proc.Id -Force
+            Start-Sleep 2
+          }
+
+          # 安装版：装当前版本到默认位置，在线升级（走安装程序静默安装）
+          $p = Start-Process e2e\cur-setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "install failed" }
+          Test-Update "$env:LOCALAPPDATA\Programs\写材料助手\写材料助手.exe" 'xiecailiao-setup.exe' 'installed'
+          $reg = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.DisplayName -eq '写材料助手' }
+          Write-Host "Apps list version after update: $($reg.DisplayVersion)"
+          if ($reg.DisplayVersion -ne '9.9.9') { throw "apps list version not updated" }
+
+          # 解压版：在线升级（走压缩包替换文件）
+          Test-Update (Resolve-Path 'e2e\cur-portable\写材料助手.exe').Path 'xiecailiao-windows.zip' 'portable'
+
+          Stop-Process -Id $gh.Id -Force
+          Write-Host "online update e2e OK (installed + portable)"
