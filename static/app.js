@@ -418,6 +418,7 @@ App.pages.write = (() => {
     const intro = document.createElement("div");
     intro.textContent = instruction ? "提纲已按你的意见修改：\n" : `好的，我来写《${S.form.title}》。先拟一份提纲，你看看：\n`;
     const body = document.createElement("div");
+    body.className = "outline-body";
     m.text.innerHTML = ""; m.text.append(intro, body);
     let final = "";
     const r = instruction
@@ -445,22 +446,64 @@ App.pages.write = (() => {
     scrollChat();
   }
   function refsHtml() {
-    if (!S.refs.length) return '<div class="tip">范文库里还没有相似的稿子，这次不参考范文。建议到“范文库”导入本单位的历史材料。</div>';
-    return `<details><summary>参考了本单位 ${S.docIds.length} 篇范文（点开可去掉不合适的）</summary>` +
+    const add = '<button class="btn gray small" data-act="addref">＋ 从范文库添加</button>';
+    if (!S.refs.length) return '<div class="tip">范文库里没有找到相似的稿子。可以' + add + '手动挑几篇参考，或到“范文库”导入本单位的历史材料。</div>';
+    return `<details><summary>参考了本单位 ${S.docIds.length} 篇范文（点开可去掉，也可以再添加）</summary>` +
       S.refs.map(r => `<label><input type="checkbox" data-ref="${r.doc_id}" ${S.docIds.includes(r.doc_id) ? "checked" : ""}>
         ${esc(r.title)}（${r.year || "年份未知"}）${r.same_type ? "" : ' <span class="tag other">非同类</span>'}</label>`).join("") +
-      '<div class="hint">改动后，下次生成或重写时生效。</div></details>';
+      `<div>${add}</div><div class="hint">改动后，下次生成提纲或写作时生效；提纲的结构主要参考前 3 篇。</div></details>`;
   }
+  // 勾选/取消某篇范文：只改这一篇，并同步对话里所有同一篇的勾选框
   $("#chat-msgs").addEventListener("change", e => {
     const id = e.target.dataset && e.target.dataset.ref;
     if (!id) return;
-    S.docIds = $$("#chat-msgs input[data-ref]").filter(x => x.checked).map(x => +x.dataset.ref)
-      .filter((v, i, a) => a.indexOf(v) === i);
+    const n = +id;
+    if (e.target.checked) { if (!S.docIds.includes(n)) S.docIds.push(n); }
+    else S.docIds = S.docIds.filter(x => x !== n);
+    $$(`#chat-msgs input[data-ref="${n}"]`).forEach(x => { x.checked = e.target.checked; });
+    saveSoon();
   });
+  async function addRefs() {
+    openModal(`<h2>从范文库添加参考范文</h2>
+      <div class="inline" style="margin-bottom:8px"><input type="text" id="ar-q" placeholder="搜索标题或内容">
+        <button class="btn small" id="ar-search">搜索</button></div>
+      <div id="ar-list" style="max-height:50vh;overflow:auto"></div>
+      <div style="margin-top:10px"><button class="btn" id="ar-ok">添加勾选的范文</button><button class="btn gray" onclick="closeModal()">取消</button></div>`);
+    const load = async () => {
+      const d = await api("/api/docs?q=" + encodeURIComponent($("#ar-q").value.trim()));
+      $("#ar-list").innerHTML = d.docs.map(x => `<label class="result-item"><input type="checkbox" data-add="${x.id}" ${S.docIds.includes(x.id) ? "checked disabled" : ""}>
+        <div><b>${esc(x.title)}</b> ${x.is_good ? '<span class="tag good">好稿</span>' : ""}${x.is_final ? '<span class="tag final">定稿</span>' : ""}
+        <div class="meta">${esc(x.doc_type)} · ${x.year || "年份未知"}${S.docIds.includes(x.id) ? " · 已在参考中" : ""}</div></div></label>`).join("")
+        || '<div class="hint">没有找到。可以换个关键词，或先到“范文库”导入。</div>';
+      S._arDocs = d.docs;
+    };
+    $("#ar-search").addEventListener("click", load);
+    $("#ar-q").addEventListener("keydown", ev => { if (ev.key === "Enter" && !ev.isComposing) load(); });
+    await load();
+    $("#ar-ok").addEventListener("click", () => {
+      const picked = $$("#ar-list input[data-add]").filter(x => x.checked && !x.disabled).map(x => +x.dataset.add);
+      closeModal();
+      if (!picked.length) return;
+      const added = [];
+      for (const id of picked.reverse()) {
+        const d = (S._arDocs || []).find(x => x.id === id);
+        if (!d) continue;
+        S.refs = [{ doc_id: d.id, title: d.title, year: d.year, doc_type: d.doc_type, summary: d.summary,
+                    same_type: !S.form || d.doc_type === S.form.doc_type }].concat(S.refs.filter(r => r.doc_id !== d.id));
+        S.docIds = [d.id].concat(S.docIds.filter(x => x !== d.id));     // 手动添加的排在最前面，优先参考
+        added.push(d.title);
+      }
+      S.refsLoaded = true;
+      const m = addMsg("ai", `已添加 ${added.length} 篇参考范文：${added.map(t => "《" + t + "》").join("、")}。下次生成提纲或写作时会优先参考它们。`);
+      m.extra.innerHTML = refsHtml() + '<button class="btn small" data-act="outline">按新的参考范文重新生成提纲</button>';
+      saveSoon();
+    });
+  }
   $("#chat-msgs").addEventListener("click", async e => {
     const act = e.target.dataset && e.target.dataset.act;
     if (!act) return;
     if (S.busy) { toast("请先等当前步骤完成，或点“停止”"); return; }
+    if (act === "addref") { addRefs(); return; }
     if (act === "outline") { await guarded(async m => makeOutline(m)); }
     if (act === "write") {
       if (S.stage === "written" && !confirm("按提纲重写全文？右侧现有全文（包括你的手动修改）会被替换。")) return;
@@ -695,10 +738,14 @@ App.pages.write = (() => {
     if (text.trim().length < 2) return;
     const i = +block.id.replace("dsec-text-", "");
     SEL = { i, s, e: s + text.length, text, orig: blockText(i), instruction: "" };
+    showSelPop(range, text);
+  }, 0));
+  function showSelPop(range, text) {
     if (window.CSS && CSS.highlights && window.Highlight) CSS.highlights.set("xcl-sel", new Highlight(range.cloneRange()));
     const pop = $("#sel-pop");
     $("#sel-quote").textContent = text.length > 90 ? text.slice(0, 90) + "……" : text;
     $("#sel-input").value = ""; $("#sel-result").style.display = "none"; setStatus("#sel-status");
+    $("#sel-input").placeholder = SEL && SEL.mode === "outline" ? "写批注：提纲这里想怎么改？（回车提交）" : "写批注：这里想怎么改？（回车提交）";
     pop.style.display = "";
     const r = range.getBoundingClientRect(), h = pop.offsetHeight, w = pop.offsetWidth;
     let top = r.bottom + 8;
@@ -706,9 +753,31 @@ App.pages.write = (() => {
     pop.style.top = top + "px";
     pop.style.left = Math.min(Math.max(10, r.left), window.innerWidth - w - 10) + "px";
     $("#sel-input").focus();
+  }
+  // 对话里的提纲：选中一段写批注 → 按批注改提纲，给出新的一版
+  $("#chat-msgs").addEventListener("mouseup", () => setTimeout(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    const node = range.commonAncestorContainer;
+    const body = (node.nodeType === 1 ? node : node.parentElement).closest(".outline-body");
+    if (!body) return;
+    if (S.busy) { toast("请先等当前步骤完成"); return; }
+    const text = range.toString().trim();
+    if (text.length < 2) return;
+    SEL = { mode: "outline", text, instruction: "" };
+    showSelPop(range, text);
   }, 0));
   async function reviseSel(instruction) {
     if (!SEL) return;
+    if (SEL.mode === "outline") {
+      const text = SEL.text, ins = instruction || "这里改得更具体、更有条理";
+      hidePop();
+      const short = text.length > 40 ? text.slice(0, 40) + "……" : text;
+      addMsg("user", `批注提纲「${short}」：${ins}`);
+      await guarded(m => makeOutline(m, `只修改提纲中的这一处：“${text}”。修改意见：${ins}。提纲其他部分保持不变。`));
+      return;
+    }
     SEL.instruction = instruction;
     $("#sel-result").style.display = ""; $("#sel-new").textContent = "";
     setStatus("#sel-status", "info", "正在修改……");
