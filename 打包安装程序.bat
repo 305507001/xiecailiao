@@ -18,13 +18,14 @@ if not exist "installer\ChineseSimplified.isl" (
 )
 if not exist "installer\ChineseSimplified.isl" (
   echo 正在下载安装界面的中文语言文件……
-  curl -sSfL -o "installer\ChineseSimplified.isl" https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl
+  curl -sSfL -o "installer\ChineseSimplified.isl" https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl
+  if errorlevel 1 curl -sSfL -o "installer\ChineseSimplified.isl" https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl
 )
 if exist "installer\ChineseSimplified.isl" for %%F in ("installer\ChineseSimplified.isl") do if %%~zF LSS 1000 del "installer\ChineseSimplified.isl"
 if not exist "installer\ChineseSimplified.isl" echo 没有拿到中文语言文件，安装界面将显示英文。
 
 set VER=
-for /f "delims=" %%V in ('".venv\Scripts\python.exe" -c "from app.version import __version__ as v; print(v)"') do set VER=%%V
+for /f "delims=" %%V in ('call ".venv\Scripts\python.exe" -c "from app.version import __version__ as v; print(v)"') do set VER=%%V
 if "%VER%"=="" set VER=1.0.0
 echo 正在生成安装程序（版本 %VER%）……
 "%ISCC%" /Qp /DMyAppVersion=%VER% "installer\xiecailiao.iss"

@@ -74,7 +74,10 @@ jobs:
           cmd /c "打包安装程序.bat <nul"
           if ($LASTEXITCODE -ne 0) { throw "打包安装程序.bat failed" }
           if (-not (Test-Path installer\ChineseSimplified.isl)) { throw "Chinese language file missing" }
-          Get-Item dist-installer\xiecailiao-setup.exe | Select-Object Name, Length
+          $v = & .venv\Scripts\python.exe -c "from app.version import __version__ as v; print(v)"
+          $pv = (Get-Item dist-installer\xiecailiao-setup.exe).VersionInfo.ProductVersion
+          Write-Host "installer version: $pv (expected $v)"
+          if (-not $pv.StartsWith($v)) { throw "installer version $pv != $v" }
 
       - name: Test installer (silent install, selftest, uninstall)
         run: |
