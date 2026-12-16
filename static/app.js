@@ -149,7 +149,8 @@ $$("nav.tabs button").forEach(b => b.addEventListener("click", () => showPage(b.
 /* ============ 设置页 ============ */
 App.pages.settings = (() => {
   const fields = ["base_url", "api_key", "model_write", "model_fast", "disable_thinking", "temperature",
-    "font_scheme", "line_spacing_pt", "recent_years", "heading3_bold", "doc_types", "ui_theme"];
+    "font_scheme", "line_spacing_pt", "recent_years", "heading3_bold", "doc_types", "ui_theme",
+    "margin_top_cm", "margin_bottom_cm", "margin_left_cm", "margin_right_cm"];
   let presets = {};
 
   function applyTheme(t) { document.documentElement.dataset.theme = t || "kmt"; }
@@ -638,6 +639,10 @@ App.pages.write = (() => {
       const cls = "gw-p" + (lvl ? " gw-l" + lvl : "") + (pos === 0 && /^.{1,12}[：:]$/.test(line) ? " gw-salute" : "");
       const cuts = new Set([0, line.length]);
       if (lvl) cuts.add(hEnd);
+      const points = [];     // “一是……”：到第一个标点为止加粗
+      const prx = /(^|[。；;！？：:，,\s])([一二三四五六七八九十]+是[^。；;！？，,]{1,40}?[。；;！？：:，,])/g;
+      let pm;
+      while ((pm = prx.exec(line))) { const a0 = pm.index + pm[1].length; points.push([a0, a0 + pm[2].length]); cuts.add(a0); cuts.add(a0 + pm[2].length); prx.lastIndex = a0 + pm[2].length; }
       ranges.forEach(r => { [r.s - pos, r.e - pos].forEach(x => { if (x > 0 && x < line.length) cuts.add(x); }); });
       const pts = Array.from(cuts).sort((a, b) => a - b);
       let inner = "";
@@ -648,6 +653,7 @@ App.pages.write = (() => {
         let piece = r ? `<mark class="${r.c}"${opened.has(r.idx) ? "" : ` id="mk-${r.idx}"`} title="${esc(r.title || "")}">${seg}</mark>` : seg;
         if (r) opened.add(r.idx);
         if (lvl && a < hEnd) piece = `<span class="gw-h${lvl}">${piece}</span>`;
+        else if (points.some(([x, y]) => a >= x && b <= y)) piece = `<span class="gw-pt">${piece}</span>`;
         inner += piece;
       }
       html += `<div class="${cls}">${inner || "<br>"}</div>`;

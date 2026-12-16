@@ -14,7 +14,7 @@ from app.docx_export import build_docx  # noqa: E402
 TEXT = """同志们：
 今天召开大会，主要任务是部署全年工作。全年完成投资【待补充：投资金额】万元。
 一、提高政治站位
-（一）加强组织领导。各单位要成立专班，压实责任。
+（一）加强组织领导。一是成立工作专班，明确分工；二是压实责任，层层传导压力。
 1.明确分工。由【待核实引用：上级文件名称】规定。
 （1）细化措施。按月调度。
 同志们，让我们共同努力！"""
@@ -43,7 +43,7 @@ class TestDocx(unittest.TestCase):
         d = self.build()
         s = d.sections[0]
         self.assertEqual([round(x.mm) for x in (s.top_margin, s.bottom_margin, s.left_margin, s.right_margin)],
-                         [37, 35, 28, 26])
+                         [34, 29, 25, 25])                 # 单位格式：上3.4 下2.9 左2.5 右2.5 厘米
         self.assertEqual((round(s.page_width.mm), round(s.page_height.mm)), (210, 297))
         p = d.paragraphs
         # 两行标题：二号方正小标宋，居中
@@ -62,9 +62,11 @@ class TestDocx(unittest.TestCase):
         hl = [r for r in body.runs if r.font.highlight_color]
         self.assertEqual(hl[0].text, "【待补充：投资金额】")
         self.assertEqual(east_asia(p[7].runs[0]), "黑体")
-        # 二级标题同段：只有标题部分楷体
-        self.assertEqual([(r.text, east_asia(r)) for r in p[8].runs],
-                         [("（一）加强组织领导。", "楷体_GB2312"), ("各单位要成立专班，压实责任。", "仿宋_GB2312")])
+        # “（一）”同段：只有标题部分楷体加粗；“一是……”“二是……”仿宋加粗，接在同一段
+        self.assertEqual([(r.text, east_asia(r), bool(r.bold)) for r in p[8].runs],
+                         [("（一）加强组织领导。", "楷体_GB2312", True), ("一是成立工作专班，", "仿宋_GB2312", True),
+                          ("明确分工；", "仿宋_GB2312", False), ("二是压实责任，", "仿宋_GB2312", True),
+                          ("层层传导压力。", "仿宋_GB2312", False)])
         self.assertTrue(p[9].runs[0].bold)                    # 三级加粗
         self.assertFalse(p[10].runs[0].bold)                  # 四级不加粗
         # 奇偶页不同页脚，页码“— PAGE —”
@@ -72,7 +74,7 @@ class TestDocx(unittest.TestCase):
         odd, even = s.footer.paragraphs[0], s.even_page_footer.paragraphs[0]
         self.assertEqual((odd.alignment, even.alignment), (2, 0))   # 右、左
         self.assertIn("PAGE", odd._p.xml)
-        self.assertTrue(odd.text.startswith("— ") and odd.text.endswith(" —"))
+        self.assertTrue(odd.text.startswith("–") and odd.text.endswith("–"))      # 样式“–1–”
         self.assertEqual(odd.runs[0].font.size.pt, 14)
 
     def test_windows_fonts(self):

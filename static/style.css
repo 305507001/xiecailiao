@@ -272,5 +272,6 @@ mark.verified { background: #dcfce7; }
 .gw-p { text-indent: 2em; text-align: justify; margin: 0; min-height: 37px; }
 .gw-p.gw-salute { text-indent: 0; }
 .gw-h1 { font-family: "黑体", "SimHei", "STHeiti", "Heiti SC", sans-serif; }
-.gw-h2 { font-family: "楷体_GB2312", "KaiTi_GB2312", "楷体", "KaiTi", "STKaiti", "Kaiti SC", serif; }
+.gw-h2 { font-family: "楷体_GB2312", "KaiTi_GB2312", "楷体", "KaiTi", "STKaiti", "Kaiti SC", serif; font-weight: bold; }
+.gw-pt { font-weight: bold; }       /* “一是……”“二是……” */
 .gw-h3 { font-weight: bold; }

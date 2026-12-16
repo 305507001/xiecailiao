@@ -1,10 +1,11 @@
 """公文格式 Word 导出（参照 GB/T 9704-2012）。
 
-- A4，页边距 上37 下35 左28 右26 mm
+- A4，页边距默认 上3.4 下2.9 左2.5 右2.5 厘米（按单位格式，可在设置里改）
 - 标题 二号方正小标宋简体居中；讲话稿加副标题、讲话人和日期（三号楷体居中）
 - 正文 三号仿宋_GB2312，首行缩进 2 字符，两端对齐，固定行距
-- 一级 黑体，二级 楷体_GB2312，三级/四级 仿宋（三级可加粗）；标题与正文同段时只改标题部分
-- 页码 四号半角宋体“— 1 —”，奇数页居右空一字，偶数页居左空一字
+- “一、”黑体；“（一）”楷体_GB2312 加粗；“1.”“（1）”仿宋（“1.”可加粗）；标题与正文同段时只改标题部分
+- “一是……二是……”接在段落里，“一是”到第一个句末标点这一小段仿宋加粗
+- 页码 宋体四号“–1–”，页脚外侧（双面打印：单页居右、双页居左）
 - 中文字体一律通过 w:rFonts 的 w:eastAsia 设置
 - 【待补充】【待核实引用】黄色高亮
 """
@@ -16,7 +17,7 @@ from docx.enum.section import WD_SECTION  # noqa: F401
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_COLOR_INDEX, WD_LINE_SPACING
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Mm, Pt
+from docx.shared import Cm, Mm, Pt
 
 from . import splitter
 
@@ -57,6 +58,21 @@ def add_text(par, text, east_asia, size, bold=False, highlight=True):
         set_run_font(run, east_asia, size, bold)
         if highlight and PLACEHOLDER.fullmatch(piece):
             run.font.highlight_color = WD_COLOR_INDEX.YELLOW
+
+
+# “一是……；二是……”：跟在段落里，“一是”到第一个标点（逗号、句号、分号等）这一小段用仿宋加粗
+POINT_RX = re.compile(r"(?:(?<=^)|(?<=[。；;！？：:，,\s]))([一二三四五六七八九十]+是[^。；;！？，,]{1,40}?[。；;！？：:，,])")
+
+
+def add_body(par, text, font):
+    pos = 0
+    for m in POINT_RX.finditer(text):
+        if m.start(1) > pos:
+            add_text(par, text[pos:m.start(1)], font, SIZE_3)
+        add_text(par, m.group(1), font, SIZE_3, bold=True)
+        pos = m.end(1)
+    if pos < len(text):
+        add_text(par, text[pos:], font, SIZE_3)
 
 
 def format_par(par, line_pt, align=WD_ALIGN_PARAGRAPH.JUSTIFY, indent_chars=2, size=SIZE_3):
@@ -100,17 +116,13 @@ def _page_number_footer(footer, odd):
     for r in list(par.runs):
         r._element.getparent().remove(r._element)
     pf = par.paragraph_format
+    # 页脚外侧（双面打印：单页居右、双页居左），样式“–1–”，宋体四号
     pf.alignment = WD_ALIGN_PARAGRAPH.RIGHT if odd else WD_ALIGN_PARAGRAPH.LEFT
-    # 空一字（四号字宽）
-    if odd:
-        pf.right_indent = SIZE_4
-    else:
-        pf.left_indent = SIZE_4
     font = "宋体"
-    r = par.add_run("— ")
+    r = par.add_run("–")
     set_run_font(r, font, SIZE_4, latin=font)
     _add_field(par, "PAGE", font, SIZE_4)
-    r = par.add_run(" —")
+    r = par.add_run("–")
     set_run_font(r, font, SIZE_4, latin=font)
 
 
@@ -142,8 +154,8 @@ def build_docx(title, text, cfg, doc_type="", subtitle="", speaker="", date=""):
 
     sec = doc.sections[0]
     sec.page_width, sec.page_height = Mm(210), Mm(297)
-    sec.top_margin, sec.bottom_margin = Mm(37), Mm(35)
-    sec.left_margin, sec.right_margin = Mm(28), Mm(26)
+    sec.top_margin, sec.bottom_margin = Cm(float(cfg.get("margin_top_cm", 3.4))), Cm(float(cfg.get("margin_bottom_cm", 2.9)))
+    sec.left_margin, sec.right_margin = Cm(float(cfg.get("margin_left_cm", 2.5))), Cm(float(cfg.get("margin_right_cm", 2.5)))
     sec.header_distance = Mm(15)
     sec.footer_distance = Mm(25)
     doc.settings.odd_and_even_pages_header_footer = True
@@ -190,18 +202,18 @@ def build_docx(title, text, cfg, doc_type="", subtitle="", speaker="", date=""):
                 format_par(p, line_pt, indent_chars=0)
             else:
                 format_par(p, line_pt)
-            add_text(p, line, body_font, SIZE_3)
+            add_body(p, line, body_font)
             continue
         format_par(p, line_pt)
         head, rest = splitter.split_heading(line)
         if lvl == 1:
             add_text(p, head, fonts["hei"], SIZE_3)
         elif lvl == 2:
-            add_text(p, head, fonts["kai"], SIZE_3)
+            add_text(p, head, fonts["kai"], SIZE_3, bold=True)       # “（一）”楷体加粗
         else:
             add_text(p, head, body_font, SIZE_3, bold=(lvl == 3 and h3_bold))
         if rest:
-            add_text(p, rest, body_font, SIZE_3)
+            add_body(p, rest, body_font)
 
     buf = io.BytesIO()
     doc.save(buf)

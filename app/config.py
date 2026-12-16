@@ -18,6 +18,10 @@ DEFAULTS = {
     "line_spacing_pt": 28,
     "recent_years": 0,
     "heading3_bold": True,          # 三级标题"1."是否加粗
+    "margin_top_cm": 3.4,           # 页边距（厘米），按单位公文格式
+    "margin_bottom_cm": 2.9,
+    "margin_left_cm": 2.5,
+    "margin_right_cm": 2.5,
     "ui_theme": "kmt",              # 界面风格：kmt 国民党风格（蓝白，默认）/ red 党政红
     "doc_types": list(DEFAULT_DOC_TYPES),
 }
@@ -59,6 +63,8 @@ def _coerce(cfg):
         except (TypeError, ValueError):
             v = default
         out[k] = v
+    for k in ("margin_top_cm", "margin_bottom_cm", "margin_left_cm", "margin_right_cm"):
+        out[k] = min(max(out[k], 0.5), 6.0)
     if out["ui_theme"] not in ("kmt", "red"):
         out["ui_theme"] = "kmt"
     if out["font_scheme"] not in ("gb2312", "windows"):
