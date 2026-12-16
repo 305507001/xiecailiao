@@ -86,6 +86,8 @@ python -m venv .venv
 - 用 `--onedir`（不用 `--onefile`）；`--collect-data jieba`、`--collect-data docx`、`static` 打进去；`data/` 不打进去（脚本最后还会再检查删除一次）。
 - python-docx 通过 `docx/parts/../templates/` 找页脚模板，所以脚本额外把 `docx/parts/__init__.py` 加进去以保证该文件夹存在（在 macOS 上实测：缺了它导出 Word 会报 FileNotFoundError）。
 - 打包后的程序把 `data/` 建在 exe 同目录。
+- Mac：运行 `./打包mac.sh`，产物在 `dist-mac/写材料助手/`，双击里面的 `双击启动.command`（打开终端窗口运行程序）。源码方式可双击 `启动.command`。Mac 版只用于测试；Mac 上没有“仿宋_GB2312”等字体，Word 里会显示替代字体，导出的文件拿到 Windows 上打开即正常。
+- GitHub 自动打包：推送到 main 后，`.github/workflows/build-windows.yml` 在 Windows 上跑测试、运行 `打包exe.bat`、试运行 exe，成品在 Actions 页面的 `xiecailiao-windows` 里下载。
 
 ## 规格里没写、由我决定的细节
 

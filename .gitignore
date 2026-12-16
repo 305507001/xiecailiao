@@ -5,3 +5,6 @@ build/
 dist/
 *.spec
 tests/output/
+交付/
+dist-mac/
+build-mac/
