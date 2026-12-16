@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>写材料助手</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="notice-bar">AI 生成内容为初稿，数据、提法、引用须人工核实后使用。</div>
+<header class="top">
+  <h1>写材料助手</h1>
+  <nav class="tabs">
+    <button data-page="write">写材料</button>
+    <button data-page="library">范文库</button>
+    <button data-page="style">风格卡</button>
+    <button data-page="terms">提法库</button>
+    <button data-page="settings">设置</button>
+  </nav>
+</header>
+<main>
+  <section class="page" id="page-write">
+    <div class="steps" id="w-steps"><span>① 填表</span><span>② 找范文</span><span>③ 出提纲</span><span>④ 分段写</span><span>⑤ 核对与导出</span></div>
+
+    <div class="card" id="w-step1">
+      <h2>① 填写材料要求</h2>
+      <div class="form-row"><label>材料类型</label><div class="field"><select id="w-doc_type" style="width:auto"></select></div></div>
+      <div class="form-row"><label>标题或主题</label><div class="field"><input type="text" id="w-title" placeholder="如：在全局警示教育大会上的讲话"></div></div>
+      <div class="form-row"><label>场合与对象</label><div class="field"><input type="text" id="w-occasion" placeholder="如：全局警示教育大会，全体干部"></div></div>
+      <div class="form-row" id="w-speaker-row"><label>讲话人</label><div class="field inline">
+        <input type="text" id="w-speaker" placeholder="如：局党组书记、局长 王某某">
+        <input type="text" id="w-date" placeholder="日期，如 2026年1月5日" style="width:220px"></div></div>
+      <div class="form-row"><label>目标字数</label><div class="field"><input type="number" id="w-word_count" value="3000" min="300" step="100" style="width:140px"> 字</div></div>
+      <div class="form-row"><label>要点与素材</label><div class="field"><textarea id="w-materials" rows="9" placeholder="本单位的数据、事例、做法，越具体越好。没写到的数据，初稿里会用【待补充】占位，不会编造。"></textarea></div></div>
+      <div class="form-row"><label>上级精神或会议要求</label><div class="field"><textarea id="w-requirements" rows="3" placeholder="（可选）"></textarea></div></div>
+      <button class="btn" id="w-go-search">下一步：查找参考范文</button>
+      <div class="status" id="w-status1"></div>
+    </div>
+
+    <div class="card" id="w-step2" style="display:none">
+      <h2>② 选择参考范文</h2>
+      <div class="hint">按相关度、年份和稿子质量排序。去掉不合适的，再继续。前 3 篇用于参考结构。</div>
+      <div id="w-results"></div>
+      <button class="btn" id="w-go-outline">下一步：生成提纲</button>
+      <button class="btn gray" id="w-back1">返回修改要求</button>
+      <div class="status" id="w-status2"></div>
+    </div>
+
+    <div class="card" id="w-step3" style="display:none">
+      <h2>③ 提纲（可直接修改）</h2>
+      <div class="hint">每个“一、”是一部分；“（约N字）”是该部分的字数。改好后再继续。</div>
+      <textarea id="w-outline" rows="16"></textarea>
+      <button class="btn" id="w-go-write">下一步：按提纲分段写作</button>
+      <button class="btn secondary" id="w-redo-outline">重新生成提纲</button>
+      <button class="btn gray" id="w-stop-outline" style="display:none">停止</button>
+      <div class="status" id="w-status3"></div>
+    </div>
+
+    <div class="card" id="w-step4" style="display:none">
+      <h2>④ 分段写作</h2>
+      <div class="inline"><button class="btn gray" id="w-stop">停止</button>
+        <button class="btn secondary" id="w-continue" style="display:none">继续写剩下的部分</button>
+        <span class="hint" id="w-progress"></span></div>
+      <div class="status" id="w-status4"></div>
+      <div id="w-sections"></div>
+      <button class="btn" id="w-go-check" style="display:none">下一步：合成全文并核对</button>
+    </div>
+
+    <div id="w-step5" style="display:none">
+      <div class="write-layout">
+        <div class="main-col">
+          <div class="card">
+            <h2>⑤ 全文（可直接修改）</h2>
+            <div class="form-row"><label>标题</label><div class="field"><input type="text" id="w-final-title"></div></div>
+            <div class="form-row" id="w-subtitle-row"><label>副标题</label><div class="field"><input type="text" id="w-subtitle" placeholder="——在××上的讲话"></div></div>
+            <div class="editor" id="w-editor" contenteditable="true" spellcheck="false"></div>
+            <div style="margin-top:12px">
+              <button class="btn" id="w-export">导出 Word</button>
+              <button class="btn secondary" id="w-copy">复制全文</button>
+              <button class="btn secondary" id="w-recheck">重新核对</button>
+              <button class="btn secondary" id="w-finalize">存为定稿入库</button>
+            </div>
+            <div class="status" id="w-status5"></div>
+          </div>
+        </div>
+        <div class="side-col card">
+          <h2>核对结果</h2>
+          <div class="hint">点击条目可定位到原文。红：过时提法；橙：待补充/待核实引用；蓝：需人工核实；黄：数字日期。</div>
+          <div class="status" id="w-check-status"></div>
+          <div id="w-check-list"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section class="page" id="page-library">
+    <div class="card">
+      <h2>导入稿子</h2>
+      <div class="danger-box">涉密材料一律不得入库！</div>
+      <div class="form-row"><label>材料类型</label>
+        <div class="field"><select id="imp-type" style="width:auto"></select></div></div>
+      <div class="form-row"><label>标记</label>
+        <div class="field"><label><input type="checkbox" id="imp-good"> 标记为好稿</label>
+          &nbsp;&nbsp;<label><input type="checkbox" id="imp-final"> 标记为定稿</label></div></div>
+      <div class="drop-zone" id="drop-zone">把文件拖到这里，或者<b>点这里选择文件</b>（可多选；支持 docx、pdf、txt）
+        <input type="file" id="imp-files" multiple accept=".docx,.pdf,.txt,.doc,.wps" style="display:none"></div>
+      <div class="status" id="imp-status"></div>
+      <div id="imp-results"></div>
+    </div>
+    <div class="card">
+      <h2>范文库 <span class="hint" id="lib-count"></span></h2>
+      <div class="inline" style="flex-wrap:wrap;margin-bottom:10px">
+        <select id="lib-type" style="width:auto"></select>
+        <input type="number" id="lib-year" placeholder="年份" style="width:110px">
+        <select id="lib-flag" style="width:auto"><option value="">全部</option><option value="good">只看好稿</option><option value="final">只看定稿</option></select>
+        <input type="text" id="lib-q" placeholder="搜索标题或内容" style="width:240px">
+        <button class="btn small" id="lib-search">筛选</button>
+        <span style="flex:1"></span>
+        <button class="btn secondary small" id="lib-export-jsonl">导出训练数据（JSONL）</button>
+      </div>
+      <div class="status" id="lib-status"></div>
+      <table class="list"><thead><tr><th>标题</th><th style="width:100px">类型</th><th style="width:70px">年份</th>
+        <th style="width:110px">标记</th><th style="width:220px">操作</th></tr></thead><tbody id="lib-tbody"></tbody></table>
+    </div>
+  </section>
+  <section class="page" id="page-style">
+    <div class="card">
+      <h2>风格卡</h2>
+      <div class="hint">每种材料类型一张风格卡，从范文库里同类稿子（好稿、定稿、近年的优先，最多 15 篇）总结出来。写作时整张放进提示词，让初稿贴近本单位风格。可以手动修改。</div>
+      <div class="form-row"><label>材料类型</label><div class="field inline">
+        <select id="sc-type" style="width:auto"></select><span class="hint" id="sc-info"></span></div></div>
+      <div class="status" id="sc-warn"></div>
+      <textarea id="sc-content" rows="20" placeholder="还没有生成。点“生成风格卡”。"></textarea>
+      <div style="margin-top:10px">
+        <button class="btn" id="sc-generate">生成风格卡</button>
+        <button class="btn secondary" id="sc-save">保存修改</button>
+        <button class="btn gray" id="sc-stop" style="display:none">停止</button>
+      </div>
+      <div class="status" id="sc-status"></div>
+    </div>
+  </section>
+  <section class="page" id="page-terms">
+    <div class="card">
+      <h2>提法库</h2>
+      <div class="hint">核对时会把全文和这里比对：标为“过时”的提法会标红，并给出替换建议。</div>
+      <h3>添加或修改</h3>
+      <input type="hidden" id="tm-id">
+      <div class="inline" style="flex-wrap:wrap">
+        <input type="text" id="tm-term" placeholder="提法" style="width:220px">
+        <select id="tm-status" style="width:auto"><option>过时</option><option>规范</option></select>
+        <input type="text" id="tm-replacement" placeholder="替换为（过时提法填写）" style="width:240px">
+        <input type="text" id="tm-note" placeholder="备注" style="width:220px">
+        <button class="btn small" id="tm-save">保存</button>
+        <button class="btn gray small" id="tm-clear">清空</button>
+      </div>
+      <h3>批量导入</h3>
+      <div class="inline"><button class="btn secondary small" id="tm-import-btn">选择 txt / xlsx 文件导入</button>
+        <input type="file" id="tm-file" accept=".txt,.csv,.xlsx" style="display:none">
+        <span class="hint">每行（或表格每行）：提法,状态,替换为,备注。例如：党的十九大精神,过时,党的二十大精神,</span></div>
+      <div class="status" id="tm-status-box"></div>
+    </div>
+    <div class="card">
+      <div class="inline" style="margin-bottom:10px"><input type="text" id="tm-q" placeholder="搜索提法" style="width:260px">
+        <button class="btn small" id="tm-search">搜索</button><span class="hint" id="tm-count"></span></div>
+      <table class="list"><thead><tr><th>提法</th><th style="width:70px">状态</th><th>替换为</th><th>备注</th><th style="width:150px">操作</th></tr></thead>
+        <tbody id="tm-tbody"></tbody></table>
+    </div>
+  </section>
+
+  <section class="page" id="page-settings">
+    <div class="card">
+      <h2>设置</h2>
+      <div id="key-missing" class="danger-box" style="display:none">还没有填写密钥。请先填好“接口地址”和“密钥”，点“测试连接”，成功后点“保存设置”。</div>
+      <div class="form-row"><label>一键填入</label>
+        <div class="field" id="preset-buttons"></div></div>
+      <div class="form-row"><label>接口地址</label>
+        <div class="field"><input type="text" id="cfg-base_url"><div class="hint">任意兼容 OpenAI 的接口地址</div></div></div>
+      <div class="form-row"><label>密钥</label>
+        <div class="field inline"><input type="password" id="cfg-api_key" autocomplete="off">
+          <button class="btn gray small" id="toggle-key" type="button">显示</button></div></div>
+      <div class="form-row"><label>写作模型</label>
+        <div class="field"><input type="text" id="cfg-model_write"><div class="hint">写提纲、写正文、生成风格卡用</div></div></div>
+      <div class="form-row"><label>轻活模型</label>
+        <div class="field"><input type="text" id="cfg-model_fast"><div class="hint">打标签、核对用</div></div></div>
+      <div class="form-row"><label>关闭思考模式</label>
+        <div class="field"><label><input type="checkbox" id="cfg-disable_thinking"> 关闭（推荐，更快更省钱；仅对 DeepSeek 生效）</label></div></div>
+      <div class="form-row"><label>发挥程度</label>
+        <div class="field"><input type="number" id="cfg-temperature" step="0.1" min="0" max="2" style="width:120px">
+          <span class="hint">0～2，越大越放得开，默认 0.7</span></div></div>
+      <div class="form-row"><label>字体方案</label>
+        <div class="field"><select id="cfg-font_scheme" style="width:auto">
+          <option value="gb2312">公文标准字体（方正小标宋、仿宋_GB2312、楷体_GB2312）</option>
+          <option value="windows">Windows 自带字体（宋体、仿宋、楷体）</option></select>
+          <div class="hint">电脑上没装方正小标宋、仿宋_GB2312 的，选“Windows 自带字体”</div></div></div>
+      <div class="form-row"><label>正文行距</label>
+        <div class="field"><input type="number" id="cfg-line_spacing_pt" min="12" max="60" style="width:120px"> 磅（固定值，默认 28）</div></div>
+      <div class="form-row"><label>三级标题加粗</label>
+        <div class="field"><label><input type="checkbox" id="cfg-heading3_bold"> “1.”这一级标题加粗</label></div></div>
+      <div class="form-row"><label>只参考近几年</label>
+        <div class="field"><input type="number" id="cfg-recent_years" min="0" style="width:120px"> 年（0 表示不限）</div></div>
+      <div class="form-row"><label>材料类型</label>
+        <div class="field"><input type="text" id="cfg-doc_types"><div class="hint">用顿号或逗号隔开，可增删</div></div></div>
+      <div style="margin-top:16px">
+        <button class="btn" id="btn-save-config">保存设置</button>
+        <button class="btn secondary" id="btn-test-conn">测试连接</button>
+      </div>
+      <div class="status" id="settings-status"></div>
+    </div>
+  </section>
+</main>
+
+<div class="modal-mask" id="modal"><div class="modal" id="modal-body"></div></div>
+<div class="toast" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

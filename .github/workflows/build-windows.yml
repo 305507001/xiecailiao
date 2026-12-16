@@ -1,0 +1,68 @@
+# 在 GitHub 的 Windows 云服务器上打包 exe（不用任何密钥，测试只用模拟接口）
+name: build-windows-exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Create venv (same as start script)
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install --upgrade pip
+          .venv\Scripts\python.exe -m pip install -r requirements.txt
+          "ok" | Out-File -Encoding ascii .venv\installed.ok
+
+      - name: Run tests (mock LLM only)
+        run: .venv\Scripts\python.exe -W ignore -m unittest discover -s tests -t . -v
+
+      - name: Run the packaging bat itself
+        run: |
+          cmd /c "打包exe.bat <nul"
+          if ($LASTEXITCODE -ne 0) { throw "打包exe.bat failed" }
+          Get-ChildItem dist -Recurse -Depth 1 | Select-Object FullName
+
+      - name: Smoke test the built exe
+        run: |
+          $exe = Get-ChildItem dist -Recurse -Filter *.exe | Select-Object -First 1
+          if (-not $exe) { throw "exe not found" }
+          Write-Host "exe: $($exe.FullName)"
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "--no-browser","--port","18765" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            try { $r = Invoke-WebRequest http://127.0.0.1:18765/ -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch {}
+            Start-Sleep 1
+          }
+          if (-not $ok) { throw "exe did not start" }
+          $r = Invoke-WebRequest -Method Post http://127.0.0.1:18765/api/import -InFile "tests\samples\2025年度工作总结.txt" -Headers @{"X-Filename"="sample.txt"} -UseBasicParsing
+          Write-Host $r.Content
+          if ($r.Content -notmatch '"status": "ok"') { throw "import failed" }
+          $body = '{"title":"测试","text":"一、标题\n（一）二级。正文【待补充：数据】。"}'
+          $r = Invoke-WebRequest -Method Post http://127.0.0.1:18765/api/export_docx -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType "application/json" -UseBasicParsing
+          Write-Host "docx bytes: $($r.RawContentLength)"
+          if ($r.StatusCode -ne 200 -or $r.RawContentLength -lt 10000) { throw "docx export failed" }
+          Stop-Process -Id $p.Id -Force
+          Start-Sleep 2
+          # 运行时生成的 data 目录不能进成品
+          Get-ChildItem dist -Recurse -Directory -Filter data | Remove-Item -Recurse -Force
+          if (Get-ChildItem dist -Recurse -Filter config.json) { throw "config.json must not be shipped" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiecailiao-windows
+          path: dist/
+          retention-days: 30
