@@ -141,6 +141,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd out
+          # 上传多个路径时会保留目录结构，安装程序在 dist-installer/ 里，先挪出来
+          if [ -f dist-installer/xiecailiao-setup.exe ]; then mv dist-installer/xiecailiao-setup.exe .; fi
           ls -la
           sha256sum xiecailiao-mac.zip xiecailiao-windows.zip xiecailiao-setup.exe > SHA256SUMS.txt
           cat SHA256SUMS.txt
