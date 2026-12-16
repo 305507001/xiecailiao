@@ -47,7 +47,7 @@ STYLE_CARD = """一、整体结构习惯：通常分为三大部分，按“成�
 
 def _task(messages):
     text = "\n".join(str(m.get("content", "")) for m in messages)
-    m = re.search(r"任务[：:]\s*(\S+)", text)
+    m = re.search(r"任务[：:]\s*((?:打标签|生成提纲|写作|列出需核实|风格卡|理解需求|判断意图|修改提纲|对话|修改选段)\S*)", text)
     return (m.group(1) if m else ""), text
 
 

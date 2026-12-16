@@ -104,6 +104,15 @@ python -m venv .venv
 - Mac：运行 `./打包mac.sh`，产物是 `dist-mac/写材料助手.app`（带图标，无终端窗口）。源码方式可双击 `启动.command`。图标源文件在 `assets/`（icon.svg → icon.png → icon.icns / icon.ico）。Mac 版只用于测试；Mac 上没有“仿宋_GB2312”等字体，Word 里会显示替代字体，导出的文件拿到 Windows 上打开即正常。
 - GitHub 自动打包：推送到 main 后，`.github/workflows/build-windows.yml` 在 Windows 上跑测试、运行 `打包exe.bat`、试运行 exe，成品在 Actions 页面的 `xiecailiao-windows` 里下载。
 
+## 省 token 的做法
+
+- 提示词顺序：系统提示（含风格卡）→ 写作要求与素材 → 完整提纲 → 本步任务。前面几块在一次写作的各步请求里完全相同，DeepSeek 自动按缓存价计费。
+- 素材 5000 字以内整份放在固定开头；超过时每步只挑相关段落（`writer.pick_materials`，按分词重合度）。问答不带素材，批注修改只带相关的 1200 字以内。
+- 范文相似段落每段最多 600 字。
+- 局部修改（改一段、批注、继续写）后只做本地核对，“需人工核实”沿用上次结果；写完全文和点“重新核对”才请模型核对。
+- 用量记录在 `data/usage.jsonl`，设置页“用量统计”按用途汇总；流式请求通过 `stream_options.include_usage` 取用量（只对已知支持的接口发送）。
+- 估算一次典型写作的用量：`python -m tests.bench_tokens`（模拟接口会模拟缓存命中）。
+
 ## 在线更新与发版
 
 - 程序在“设置 → 版本与更新”里检查 GitHub Releases（`app/updater.py`），默认每天打开时自动检查一次（可关）。

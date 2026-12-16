@@ -3,7 +3,7 @@ import sqlite3
 import threading
 import urllib.parse
 
-from . import chat, checker, config, paths, splitter, updater, docx_export, generations, library, search, stylecard, terms, writer
+from . import chat, checker, config, paths, splitter, updater, usage, docx_export, generations, library, search, stylecard, terms, writer
 from .llm import LLMClient, LLMError
 from .web import HTTPError, Response, Router, Stream, make_server
 
@@ -342,3 +342,15 @@ def update_apply(req):
         return updater.apply()
     except ValueError as e:
         raise HTTPError(400, str(e)) from None
+
+
+# ---------------- 用量统计 ----------------
+@router.route("GET", "/api/usage")
+def usage_summary(req):
+    return usage.summary(int(req.arg("days") or 7))
+
+
+@router.route("POST", "/api/usage/clear")
+def usage_clear(req):
+    usage.clear()
+    return {"ok": True}

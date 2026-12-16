@@ -6,7 +6,7 @@ import re
 
 from . import config
 from .llm import LLMClient, LLMError
-from .writer import clean_output, form_text, reference_block, system_prompt
+from .writer import clean_output, form_text, materials_for, pick_materials, reference_block, stable_prefix, system_prompt
 
 DEFAULT_WORDS = {"讲话稿": 3000, "工作总结": 4000, "工作汇报": 3000, "通报": 1500, "心得体会": 1500,
                  "工作方案": 3000, "调研报告": 5000, "其他": 2500}
@@ -145,11 +145,14 @@ def route(message, stage, part_names, cfg):
 # ---------------- 改提纲、自由问答 ----------------
 def stream_revise_outline(cfg, form, outline, instruction, doc_ids):
     wc = form.get("word_count") or 3000
+    # 与“生成提纲”相同的开头，可命中缓存
+    prefix, picked = stable_prefix(form, " ".join([instruction, str(form.get("title") or "")]), 5000,
+                                   with_refs=reference_block(doc_ids))
     user = (
-        "任务：修改提纲。请按修改意见修改下面的提纲，输出修改后的完整提纲。\n\n"
+        prefix
+        + (f"【素材中与修改意见相关的部分】\n{picked}\n\n" if picked else "")
+        + "任务：修改提纲。请按修改意见修改下面的提纲，输出修改后的完整提纲。\n\n"
         f"【当前提纲】\n{outline.strip()}\n\n【修改意见】\n{instruction.strip()}\n\n"
-        f"【写作要求与素材】\n{form_text(form)}\n\n"
-        f"【参照范文（只学结构和写法，不照抄）】\n{reference_block(doc_ids) or '（无）'}\n\n"
         "保持原来的格式：“标题：”“开头要点：……（约N字）”“一、……（约N字）”“（一）……：写什么”“结尾要点：……（约N字）”。"
         f"各部分字数加起来约 {wc} 字（修改意见另有要求的除外）。只输出提纲，不要其他说明。"
     )
@@ -166,7 +169,7 @@ def stream_reply(cfg, form, outline, message):
     user = (
         "任务：对话。你在帮机关工作人员写材料，下面是目前的写作要求和提纲。请简洁回答用户的问题（不超过 300 字），"
         "不要直接改写材料；如需改稿，提醒用户直接说修改意见。\n\n"
-        f"【写作要求】\n{form_text(form)}\n\n【当前提纲】\n{(outline or '（还没有）').strip()}\n\n用户的话：{message}"
+        f"【写作要求】\n{form_text(form, '')}\n\n【当前提纲】\n{(outline or '（还没有）').strip()}\n\n用户的话：{message}"
     )
     messages = [{"role": "system", "content": system_prompt(form.get("doc_type"))},
                 {"role": "user", "content": user}]
@@ -178,11 +181,16 @@ def stream_reply(cfg, form, outline, message):
 
 
 # ---------------- 批注修改：只改选中的文字 ----------------
+def _selection_materials(form, selected, part_text, budget=1200):
+    m = (form.get("materials") or "").strip()
+    return m if len(m) <= budget else pick_materials(m, selected + " " + part_text[:300], budget)
+
+
 def stream_revise_selection(cfg, form, part_text, selected, instruction):
     user = (
         "任务：修改选段。下面是一篇材料中的一部分，用户选中了其中一段文字并提出了修改意见。"
         "请只改写选中的文字，使它与前后文自然衔接。\n\n"
-        f"【写作要求】\n{form_text(form)}\n\n"
+        f"【写作要求】\n{form_text(form, _selection_materials(form, selected, part_text))}\n\n"
         f"【所在部分全文（供参考上下文）】\n{part_text.strip()}\n\n"
         f"【选中的文字】\n{selected.strip()}\n\n"
         f"【修改意见】\n{instruction.strip() or '润色，使表达更准确、规范'}\n\n"

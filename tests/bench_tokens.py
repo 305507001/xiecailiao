@@ -78,4 +78,4 @@ def show(title, s):
 
 
 if __name__ == "__main__":
-    show("当前做法", run(local_check_after_edit=False))
+    show("优化后", run(local_check_after_edit=True))

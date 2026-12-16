@@ -192,6 +192,7 @@ App.pages.settings = (() => {
   });
 
   return {
+    onShow() { App.usage && App.usage.load(); },
     async load() {
       const d = await api("/api/config");
       App.config = d.config; presets = d.presets;
@@ -511,7 +512,7 @@ App.pages.write = (() => {
     stage(m, "");
     m.text.textContent = instruction ? "已按你的意见重写全文。" : "全文写好了，在右侧可以直接修改。正在自动核对……";
     m.extra.innerHTML = '<div class="tip">想改哪里直接说，比如“第二部分多写点案例”“开头再简短些”“整体压到2500字”。也可以在右侧<b>选中一句话写批注</b>，只改那一处；或在某一段上点“重写这段”。</div>';
-    await runCheck();
+    await runCheck(!instruction);
     m.text.textContent = instruction ? "已按你的意见重写全文，并重新核对。" : "全文写好了，已自动核对，结果在右侧下方。";
   }
   $("#doc-sections").addEventListener("click", e => {
@@ -547,7 +548,7 @@ App.pages.write = (() => {
             stage(m, `正在写第 ${i + 1}/${S.parts.length} 部分：${S.parts[i].name}`);
             if (!(await writeSection(i)) || S.stopped) { stage(m, ""); m.text.textContent = "已停止。"; return; }
           }
-          stage(m, ""); m.text.textContent = "剩下的部分写好了，正在核对……"; await runCheck(); m.text.textContent = "剩下的部分写好了，已重新核对。";
+          stage(m, ""); m.text.textContent = "剩下的部分写好了，正在核对……"; await runCheck(false); m.text.textContent = "剩下的部分写好了，已重新核对。";
           return;
         }
       }
@@ -564,7 +565,7 @@ App.pages.write = (() => {
         const ok = await writeSection(i, r.instruction || text);
         stage(m, "");
         m.text.textContent = ok ? `已重写“${S.parts[i].name}”。` : "已停止。";
-        if (ok) await runCheck();
+        if (ok) await runCheck(false);
         return;
       }
       if (r.action === "rewrite_all") return writeAll(m, r.instruction || text);
@@ -670,9 +671,8 @@ App.pages.write = (() => {
     const short = SEL.text.length > 40 ? SEL.text.slice(0, 40) + "……" : SEL.text;
     addMsg("user", `批注「${short}」：${SEL.instruction || "润色"}`);
     addMsg("ai", `已按批注修改“${S.parts[SEL.i].name}”里的这一处。`);
-    setStatus("#check-status", "info", "全文有修改，核对结果可能已过时，可点“重新核对”。");
-    $("#check-status").querySelector(".spinner") && $("#check-status").querySelector(".spinner").remove();
     hidePop();
+    runCheck(false);
     toast("已采用修改");
   });
 
@@ -701,19 +701,31 @@ App.pages.write = (() => {
       offset = end + 1;
     });
   }
-  async function runCheck() {
+  /* 核对。full=true：本地检查 + 请模型列出需人工核实的表述（花 token）；
+     full=false：只做本地检查（过时提法、数字、待补充，不花 token），上次模型列出的条目按文字重新定位后沿用。 */
+  async function runCheck(full) {
+    full = full !== false;
     const text = docText();
     if (!text) return;
-    setStatus("#check-status", "info", "正在核对（比对提法库、标出数字日期，并请模型列出需人工核实的表述）……");
+    setStatus("#check-status", "info", full ? "正在核对（比对提法库、标出数字日期，并请模型列出需人工核实的表述）……" : "正在本地核对……");
     $("#check-list").innerHTML = "";
     try {
-      const d = await api("/api/check", { body: { text } });
-      S.checkItems = d.items;
-      renderMarks(d.items);
-      const s = d.summary;
+      const d = await api("/api/check", { body: { text, use_llm: full } });
+      let items = d.items;
+      if (!full) {
+        const old = (S.checkItems || []).filter(x => x.type === "verify");
+        const kept = old.map(x => { const i = text.indexOf(x.text); return Object.assign({}, x, { start: i >= 0 ? i : null, end: i >= 0 ? i + x.text.length : null }); })
+          .filter(x => x.start != null);
+        const order = { red: 0, orange: 1, blue: 2, yellow: 3 };
+        items = items.concat(kept).sort((a, b) => order[a.level] - order[b.level] || (a.start ?? 1e9) - (b.start ?? 1e9));
+      }
+      S.checkItems = items;
+      renderMarks(items);
+      const c = t => items.filter(x => x.type === t).length;
       setStatus("#check-status", d.note ? "err" : "ok", (d.note ? d.note + "\n" : "") +
-        `过时提法 ${s.outdated} 处，待补充/待核实引用 ${s.placeholder} 处，需人工核实 ${s.verify} 处，数字日期 ${s.number} 处。`);
-      $("#check-list").innerHTML = d.items.map((it, i) => `<div class="check-item ${it.level}" data-i="${i}">
+        `过时提法 ${c("outdated")} 处，待补充/待核实引用 ${c("placeholder")} 处，需人工核实 ${c("verify")} 处，数字日期 ${c("number")} 处。` +
+        (full ? "" : "\n（改动后只做了本地核对；“需人工核实”沿用上次结果，想重新请模型核对点“重新核对”。）"));
+      $("#check-list").innerHTML = items.map((it, i) => `<div class="check-item ${it.level}" data-i="${i}">
         <b>${esc(it.text)}</b><div class="hint">${esc(it.message)}${it.start == null ? "（原文中未找到）" : ""}</div></div>`).join("")
         || '<div class="hint">没有发现问题。仍请人工通读审定。</div>';
     } catch (e) { setStatus("#check-status", "err", e.message); }
@@ -726,7 +738,7 @@ App.pages.write = (() => {
     mk.scrollIntoView({ behavior: "smooth", block: "center" });
     mk.classList.add("flash"); setTimeout(() => mk.classList.remove("flash"), 1500);
   });
-  $("#doc-recheck").addEventListener("click", runCheck);
+  $("#doc-recheck").addEventListener("click", () => runCheck(true));
   $("#doc-copy").addEventListener("click", async () => {
     const text = [$("#doc-title").value, docText()].filter(Boolean).join("\n");
     try { await navigator.clipboard.writeText(text); }
@@ -989,6 +1001,31 @@ async function downloadFrom(path, filename, statusEl) {
     setStatus(statusEl, "ok", await saveBlob(await resp.blob(), filename));
   } catch (e) { setStatus(statusEl, "err", e.message); }
 }
+
+/* ============ 用量统计 ============ */
+App.usage = (() => {
+  const fmt = n => n >= 10000 ? (n / 10000).toFixed(1) + " 万" : String(n);
+  async function load() {
+    try {
+      const d = await api("/api/usage?days=7");
+      const t = d.total, td = d.today;
+      if (!t.calls) { $("#usage-box").innerHTML = '<div class="hint">近 7 天还没有调用记录。</div>'; return; }
+      const pct = x => x.in ? Math.round(x.hit / x.in * 100) + "%" : "—";
+      $("#usage-box").innerHTML = `<div>今天：${td.calls} 次，输入 ${fmt(td.in)}（缓存命中 ${pct(td)}），输出 ${fmt(td.out)}；
+        近 7 天：${t.calls} 次，输入 ${fmt(t.in)}（缓存命中 ${pct(t)}），输出 ${fmt(t.out)}</div>
+        <table class="list" style="margin-top:6px;max-width:720px"><thead><tr><th>用途</th><th class="right">次数</th><th class="right">输入</th>
+        <th class="right">其中缓存命中</th><th class="right">输出</th></tr></thead><tbody>` +
+        d.tasks.map(r => `<tr><td>${esc(r.task)}</td><td class="right">${r.calls}</td><td class="right">${fmt(r.in)}</td>
+          <td class="right">${fmt(r.hit)}（${pct(r)}）</td><td class="right">${fmt(r.out)}</td></tr>`).join("") + "</tbody></table>";
+    } catch (e) { $("#usage-box").textContent = e.message; }
+  }
+  $("#usage-refresh").addEventListener("click", load);
+  $("#usage-clear").addEventListener("click", async () => {
+    if (!confirm("清空用量统计？只清统计记录，不影响其他数据。")) return;
+    await api("/api/usage/clear", { body: {} }); load();
+  });
+  return { load };
+})();
 
 /* ============ 版本与更新 ============ */
 App.update = (() => {

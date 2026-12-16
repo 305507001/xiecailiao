@@ -5,6 +5,13 @@ from . import db, splitter
 from .docx_export import clean_line
 from .llm import LLMClient
 from .search import retriever
+from .tokenizer import tokenize
+
+# 省 token：素材不长时整份放在每次请求的固定开头（DeepSeek 会按缓存价计费）；
+# 素材很长时，每一步只挑和这一步相关的段落。
+MATERIALS_FULL = 5000
+MATERIALS_PICK = 2500
+SIMILAR_CHARS = 600
 
 HARD_RULES = """【必须遵守的硬规则】
 1. 素材里没有的数据、人名、单位名、时间、文件名称，一律不得编造，用“【待补充：xxx】”占位，例如“【待补充：全年完成投资额】”。
@@ -23,12 +30,65 @@ def system_prompt(doc_type):
     return "\n\n".join(parts)
 
 
-def form_text(form):
+def form_text(form, materials=None):
+    """materials=None 用完整素材；传字符串则用它代替（传 "" 表示不带素材）。"""
+    m = form.get("materials") if materials is None else materials
     rows = [("材料类型", form.get("doc_type")), ("标题或主题", form.get("title")),
             ("场合与对象", form.get("occasion")), ("讲话人", form.get("speaker")),
-            ("目标字数", form.get("word_count")), ("要点与素材", form.get("materials")),
+            ("目标字数", form.get("word_count")), ("要点与素材", m),
             ("上级精神或会议要求", form.get("requirements"))]
     return "\n".join(f"{k}：{v}" for k, v in rows if str(v or "").strip())
+
+
+def _material_pieces(text):
+    pieces = []
+    for para in splitter.normalize_lines(text):
+        if len(para) <= 400:
+            pieces.append(para)
+            continue
+        buf = ""
+        for sent in re.split(r"(?<=[。！？；])", para):
+            if buf and len(buf) + len(sent) > 300:
+                pieces.append(buf)
+                buf = ""
+            buf += sent
+        if buf:
+            pieces.append(buf)
+    return pieces
+
+
+def pick_materials(text, query, budget):
+    """从长素材里挑和 query 最相关的段落，总长不超过 budget，按原顺序拼回。"""
+    pieces = _material_pieces(text)
+    q = set(tokenize(query))
+    scored = []
+    for i, p in enumerate(pieces):
+        hit = len(q & set(tokenize(p)))
+        scored.append((hit / (1 + len(p) / 300) ** 0.5, i, p))
+    chosen, total = [], 0
+    for sc, i, p in sorted(scored, key=lambda x: (-x[0], x[1])):
+        if total + len(p) > budget:
+            continue
+        chosen.append((i, p))
+        total += len(p)
+    return "\n".join(p for i, p in sorted(chosen))
+
+
+def materials_for(form, query, budget=MATERIALS_PICK):
+    """返回 (放在固定开头的素材, 本步另给的相关素材)。"""
+    m = (form.get("materials") or "").strip()
+    if len(m) <= MATERIALS_FULL:
+        return m, ""
+    return f"（素材共 {len(m)} 字，较长，每一步只给出相关的部分）", pick_materials(m, query, budget)
+
+
+def stable_prefix(form, query, budget, with_refs=None):
+    """一次写作中各步请求都相同的开头：写作要求与素材（+ 参照范文）。返回 (开头文字, 本步相关素材)。"""
+    fixed, picked = materials_for(form, query, budget)
+    text = f"【写作要求与素材】\n{form_text(form, fixed)}\n\n"
+    if with_refs is not None:
+        text += f"【参照范文（只学结构和写法，不照抄）】\n{with_refs or '（无）'}\n\n"
+    return text, picked
 
 
 def reference_block(doc_ids, n=3):
@@ -47,10 +107,12 @@ def reference_block(doc_ids, n=3):
 
 def outline_messages(form, doc_ids):
     wc = form.get("word_count") or 3000
+    prefix, picked = stable_prefix(form, " ".join(str(form.get(k) or "") for k in ("title", "occasion", "requirements")),
+                                   5000, with_refs=reference_block(doc_ids))
     user = (
-        "任务：生成提纲。\n请根据下面的写作要求和参照范文，为这篇材料拟一份详细提纲。\n\n"
-        f"【写作要求】\n{form_text(form)}\n\n"
-        f"【参照范文（只学结构和写法，不照抄）】\n{reference_block(doc_ids) or '（无）'}\n\n"
+        prefix
+        + (f"【素材中与主题相关的部分】\n{picked}\n\n" if picked else "")
+        + "任务：生成提纲。\n请根据上面的写作要求和参照范文，为这篇材料拟一份详细提纲。\n\n"
         "【提纲格式】严格按下面格式输出纯文本，不要其他说明：\n"
         "标题：……\n"
         "开头要点：……（约N字）\n"
@@ -138,7 +200,7 @@ def section_messages(form, outline_text, part_index, written, doc_ids, recent_ye
         query += " " + part["name"]
     sims = retriever.search_chunks(query, form.get("doc_type", ""), top_k=3, recent_years=recent_years,
                                    prefer_doc_ids=[int(x) for x in doc_ids])
-    sim_text = "\n\n".join(f"〔相似段落{i}〕出自《{s['title']}》（{s['year'] or '年份未知'}）{s['section_path']}：\n{s['text'][:900]}"
+    sim_text = "\n\n".join(f"〔相似段落{i}〕出自《{s['title']}》（{s['year'] or '年份未知'}）{s['section_path']}：\n{s['text'][:SIMILAR_CHARS]}"
                            for i, s in enumerate(sims, 1)) or "（无）"
     prev = [w for w in written[:part_index] if (w or "").strip()]
     last_par = splitter.normalize_lines(prev[-1])[-1] if prev else ""
@@ -149,12 +211,15 @@ def section_messages(form, outline_text, part_index, written, doc_ids, recent_ye
         how = "只写结尾部分，不写层级标题，与前文自然衔接。"
     else:
         how = f"第一行原样写出一级标题“{part['heading']}”，下面按提纲写二级、三级标题和正文。只写这一部分。"
+    prefix, picked = stable_prefix(form, query, MATERIALS_PICK)
     user = (
-        f"任务：写作。\n本部分：{part['name']}\n\n"
-        f"【完整提纲（保证前后连贯）】\n{outline_text.strip()}\n\n"
+        # 以下两块在一次写作的各部分请求中完全相同，放在最前面以命中缓存
+        prefix
+        + f"【完整提纲（保证前后连贯）】\n{outline_text.strip()}\n\n"
+        + f"任务：写作。\n本部分：{part['name']}\n\n"
         f"【本部分提纲要点】\n" + ("\n".join(part["brief"]) or "（见完整提纲）") + "\n\n"
-        f"【范文中的相似段落（参考写法，不得照抄）】\n{sim_text}\n\n"
-        f"【写作要求与素材】\n{form_text(form)}\n\n"
+        + (f"【与本部分相关的素材】\n{picked}\n\n" if picked else "")
+        + f"【范文中的相似段落（参考写法，不得照抄）】\n{sim_text}\n\n"
         + (f"【上一部分最后一段】\n{last_par}\n\n" if last_par else "")
         + (f"【前面已写过的要点（不要重复）】\n" + "\n".join("· " + p for p in points) + "\n\n" if points else "")
         + (f"【本部分现有文字】\n{current_text.strip()}\n\n【修改意见】\n{instruction.strip()}\n\n"
