@@ -106,6 +106,19 @@ function toast(text) {
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 2500);
 }
 
+/* 复制文字到剪贴板，返回是否成功 */
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (err) { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
 function openModal(html) { $("#modal-body").innerHTML = html; $("#modal").classList.add("show"); }
 function closeModal() { $("#modal").classList.remove("show"); }
 $("#modal").addEventListener("click", e => { if (e.target.id === "modal") closeModal(); });
@@ -408,6 +421,7 @@ App.pages.write = (() => {
   $("#chat-new").addEventListener("click", () => newWriting());
 
   /* ---------- 提纲 ---------- */
+  const COPY_OUTLINE_BTN = '<button class="btn gray small" data-act="copyoutline">复制提纲</button>';
   async function makeOutline(m, instruction) {
     if (!S.refs.length && !S.refsLoaded) {
       stage(m, "正在范文库里找相似的稿子……");
@@ -440,7 +454,7 @@ App.pages.write = (() => {
     extra += S.stage === "written"
       ? '<button class="btn small" data-act="write">按新提纲重写全文</button>'
       : '<button class="btn small" data-act="write">按这个提纲写全文</button>';
-    extra += '<button class="btn gray small" data-act="outline">重新生成提纲</button>';
+    extra += COPY_OUTLINE_BTN + '<button class="btn gray small" data-act="outline">重新生成提纲</button>';
     m.extra.insertAdjacentHTML("beforeend", extra);
     if (S.stage === "none") S.stage = "outline";
     scrollChat();
@@ -502,6 +516,11 @@ App.pages.write = (() => {
   $("#chat-msgs").addEventListener("click", async e => {
     const act = e.target.dataset && e.target.dataset.act;
     if (!act) return;
+    if (act === "copyoutline") {
+      const body = e.target.closest(".msg").querySelector(".outline-body");
+      toast(body && await copyText(body.innerText.trim()) ? "已复制提纲" : "复制没有成功，请选中提纲后按 Ctrl+C");
+      return;
+    }
     if (S.busy) { toast("请先等当前步骤完成，或点“停止”"); return; }
     if (act === "addref") { addRefs(); return; }
     if (act === "outline") { await guarded(async m => makeOutline(m)); }
@@ -725,21 +744,69 @@ App.pages.write = (() => {
     if (SEL && SEL.handle) SEL.handle.abort();
     SEL = null; $("#sel-pop").style.display = "none"; clearSelHL();
   }
-  $("#doc-sections").addEventListener("mouseup", () => setTimeout(() => {
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
-    const range = sel.getRangeAt(0);
-    const node = range.commonAncestorContainer;
-    const block = (node.nodeType === 1 ? node : node.parentElement).closest(".dsec-text");
-    if (!block) { toast("一次只能选同一段落里的文字"); return; }
+  /* 选中后先出小工具条，点“写批注”才弹批注框。批注框会把光标放进输入框、页面选中随之消失，
+     所以不能一选中就弹，否则没法复制。 */
+  let BAR = null;                     // {text, range, sel}；sel 为空表示这次选中只能复制
+  function hideBar() { BAR = null; $("#sel-bar").style.display = "none"; }
+  function showBar(ev, text, range, sel) {
+    hidePop();
+    BAR = { text, range: range.cloneRange(), sel };
+    const bar = $("#sel-bar");
+    $("#sel-bar-note").style.display = sel ? "" : "none";
+    bar.style.display = "";
+    const w = bar.offsetWidth, h = bar.offsetHeight;
+    bar.style.left = Math.min(Math.max(10, ev.clientX - w / 2), window.innerWidth - w - 10) + "px";
+    bar.style.top = Math.min(Math.max(10, ev.clientY + 14), window.innerHeight - h - 10) + "px";
+  }
+  $("#sel-bar").addEventListener("mousedown", e => e.preventDefault());      // 点工具条时不丢掉选中
+  $("#sel-bar-copy").addEventListener("click", async () => {
+    if (!BAR) return;
+    const text = BAR.text;
+    hideBar();
+    toast(await copyText(text) ? "已复制" : "复制没有成功，请选中文字后按 Ctrl+C");
+  });
+  $("#sel-bar-note").addEventListener("click", () => {
+    if (!BAR || !BAR.sel) return;
     if (S.busy) { toast("请先等当前步骤完成"); return; }
-    const s = textOffset(block, range.startContainer, range.startOffset);
-    const text = blockText(+block.id.replace("dsec-text-", "")).slice(s, textOffset(block, range.endContainer, range.endOffset));
-    if (text.trim().length < 2) return;
-    const i = +block.id.replace("dsec-text-", "");
-    SEL = { i, s, e: s + text.length, text, orig: blockText(i), instruction: "" };
-    showSelPop(range, text);
-  }, 0));
+    const { sel, range } = BAR;
+    hideBar();
+    SEL = sel;
+    showSelPop(range, sel.text);
+  });
+  document.addEventListener("mousedown", e => { if (BAR && !e.target.closest("#sel-bar")) hideBar(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") hideBar(); });
+  document.addEventListener("scroll", hideBar, true);
+  document.addEventListener("selectionchange", () => { const x = window.getSelection(); if (BAR && (!x || x.isCollapsed)) hideBar(); });
+
+  function currentRange() {
+    const x = window.getSelection();
+    return x && !x.isCollapsed && x.rangeCount && x.toString().trim().length > 1 ? x.getRangeAt(0) : null;
+  }
+  // 只有从提纲或正文里开始拖选才出工具条（点旁边的按钮时，页面上可能还留着之前的选中）
+  let selFrom = null;
+  document.addEventListener("mousedown", e => { selFrom = e.target.closest ? e.target.closest(".outline-body, .dsec-text") : null; });
+  document.addEventListener("mouseup", ev => {
+    const from = selFrom; selFrom = null;
+    if (!from) return;
+    setTimeout(() => {
+      const range = currentRange();
+      if (!range) return;
+      const node = range.commonAncestorContainer, el = node.nodeType === 1 ? node : node.parentElement;
+      if (from.classList.contains("outline-body")) {
+        // 提纲：可以复制，也可以写批注 → 按批注改提纲，给出新的一版
+        const text = window.getSelection().toString().trim();
+        showBar(ev, text, range, from.contains(el) ? { mode: "outline", text, instruction: "" } : null);
+        return;
+      }
+      // 右侧全文：同一部分里的文字可以批注；跨部分选中只能复制
+      const block = el.closest(".dsec-text");
+      if (!block) { showBar(ev, window.getSelection().toString(), range, null); return; }
+      const i = +block.id.replace("dsec-text-", "");
+      const s = textOffset(block, range.startContainer, range.startOffset);
+      const text = blockText(i).slice(s, textOffset(block, range.endContainer, range.endOffset));
+      showBar(ev, text, range, text.trim().length < 2 ? null : { i, s, e: s + text.length, text, orig: blockText(i), instruction: "" });
+    }, 0);
+  });
   function showSelPop(range, text) {
     if (window.CSS && CSS.highlights && window.Highlight) CSS.highlights.set("xcl-sel", new Highlight(range.cloneRange()));
     const pop = $("#sel-pop");
@@ -754,20 +821,6 @@ App.pages.write = (() => {
     pop.style.left = Math.min(Math.max(10, r.left), window.innerWidth - w - 10) + "px";
     $("#sel-input").focus();
   }
-  // 对话里的提纲：选中一段写批注 → 按批注改提纲，给出新的一版
-  $("#chat-msgs").addEventListener("mouseup", () => setTimeout(() => {
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
-    const range = sel.getRangeAt(0);
-    const node = range.commonAncestorContainer;
-    const body = (node.nodeType === 1 ? node : node.parentElement).closest(".outline-body");
-    if (!body) return;
-    if (S.busy) { toast("请先等当前步骤完成"); return; }
-    const text = range.toString().trim();
-    if (text.length < 2) return;
-    SEL = { mode: "outline", text, instruction: "" };
-    showSelPop(range, text);
-  }, 0));
   async function reviseSel(instruction) {
     if (!SEL) return;
     if (SEL.mode === "outline") {
@@ -915,12 +968,7 @@ App.pages.write = (() => {
   }
   $("#doc-copy").addEventListener("click", async () => {
     const text = [$("#doc-title").value, docText()].filter(Boolean).join("\n");
-    try { await navigator.clipboard.writeText(text); }
-    catch (e) {
-      const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta);
-      ta.select(); document.execCommand("copy"); ta.remove();
-    }
-    toast("已复制全文");
+    toast(await copyText(text) ? "已复制全文" : "复制没有成功，请选中文字后按 Ctrl+C");
   });
   $("#doc-export").addEventListener("click", async () => {
     setStatus("#doc-status", "info", "正在生成 Word 文件……");
@@ -1016,7 +1064,12 @@ App.pages.write = (() => {
     showChat(true);
     for (const m of st.msgs || []) {
       const el = addMsg(m.role);
-      if (m.role === "user") el.bubble.innerHTML = m.html; else { el.text.innerHTML = m.html; el.extra.innerHTML = m.extra || ""; }
+      if (m.role === "user") el.bubble.innerHTML = m.html; else {
+        el.text.innerHTML = m.html; el.extra.innerHTML = m.extra || "";
+        const redo = el.extra.querySelector('[data-act="outline"]');
+        if (el.text.querySelector(".outline-body") && redo && !el.extra.querySelector('[data-act="copyoutline"]'))
+          redo.insertAdjacentHTML("beforebegin", COPY_OUTLINE_BTN);
+      }
     }
     if (S.form) renderChips();
     if (st.doc && S.parts.length) {

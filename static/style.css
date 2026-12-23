@@ -275,3 +275,11 @@ mark.verified { background: #dcfce7; }
 .gw-h2 { font-family: "楷体_GB2312", "KaiTi_GB2312", "楷体", "KaiTi", "STKaiti", "Kaiti SC", serif; font-weight: bold; }
 .gw-pt { font-weight: bold; }       /* “一是……”“二是……” */
 .gw-h3 { font-weight: bold; }
+
+/* ===== 选中文字后的小工具条（复制 / 写批注） ===== */
+.sel-bar { position: fixed; z-index: 41; display: flex; background: #333; border-radius: 8px; padding: 3px;
+           box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+.sel-bar button { font: inherit; font-size: 15px; color: #fff; background: none; border: none; border-radius: 6px;
+                  padding: 3px 14px; cursor: pointer; }
+.sel-bar button:hover { background: rgba(255,255,255,.18); }
+.dsec-bar { user-select: none; -webkit-user-select: none; }   /* 跨段选中复制时，不带上“✔ 97 字 重写这段” */

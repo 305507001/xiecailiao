@@ -109,6 +109,10 @@
     </div>
     <input type="file" id="attach-file" multiple accept=".docx,.doc,.wps,.pdf,.ofd,.txt" style="display:none">
     <!-- 批注修改：选中文字后弹出 -->
+    <!-- 选中文字后先出这个小工具条：不抢光标，选中状态保留，Ctrl+C 照常可用 -->
+    <div class="sel-bar" id="sel-bar" style="display:none">
+      <button id="sel-bar-copy">复制</button><button id="sel-bar-note">写批注</button>
+    </div>
     <div class="sel-pop" id="sel-pop" style="display:none">
       <div class="sel-quote" id="sel-quote"></div>
       <div class="sel-quick" id="sel-quick"></div>
