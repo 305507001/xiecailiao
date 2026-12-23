@@ -1118,6 +1118,8 @@ App.pages.write = (() => {
       if (!S.chatOn) setTimeout(() => $("#hero-input").focus(), 50);
     },
     onHide() { flushSave(); document.querySelector("main").classList.remove("wide"); },
+    flush: () => flushSave(),
+    busy: () => S.busy,
   };
 })();
 
@@ -1367,6 +1369,9 @@ App.usage = (() => {
 App.update = (() => {
   let info = null, timer = null;
   const fmtMB = n => (n / 1048576).toFixed(1) + " MB";
+  const today = () => new Date().toLocaleDateString("sv");       // 2026-12-23
+  const btn = (id, on) => { $(id).style.display = on ? "" : "none"; };
+
   async function check(quiet) {
     if (!quiet) setStatus("#upd-status", "info", "正在连接 GitHub 检查更新……");
     let d;
@@ -1384,45 +1389,86 @@ App.update = (() => {
     $("#update-banner").style.display = "";
     return d;
   }
+
+  /* ---------- 更新弹窗：下载、安装都在这里完成 ---------- */
+  function openPop() {
+    const r = info.release;
+    $("#upd-pop-title").textContent = "发现新版本 " + r.tag;
+    $("#upd-pop-sub").textContent = `当前版本 ${info.current}，安装包 ${fmtMB(r.asset.size)}。` +
+      (info.forced ? "这个版本需要更新后才能继续使用。" : "");
+    $("#upd-pop-notes").textContent = r.notes || "修复问题，改进使用体验。";
+    $("#upd-bar").style.display = "none"; setStatus("#upd-pop-status");
+    btn("#upd-pop-go", true); $("#upd-pop-go").textContent = "立即更新";
+    btn("#upd-pop-later", !info.forced); btn("#upd-pop-skip", false);
+    $("#upd-pop").classList.add("show");
+  }
+  function closePop() { $("#upd-pop").classList.remove("show"); }
+  function fail(msg) {
+    clearInterval(timer); timer = null;
+    setStatus("#upd-pop-status", "err", msg);
+    $("#upd-bar").style.display = "none";
+    btn("#upd-pop-go", true); $("#upd-pop-go").textContent = "重试";
+    // 必须更新但下不下来（如连不上 GitHub）时也要能继续用，不能把人锁在外面
+    btn("#upd-pop-later", !info.forced); btn("#upd-pop-skip", info.forced);
+  }
   async function poll() {
     const s = await api("/api/update/status");
     if (s.total) {
       $("#upd-bar").style.display = "";
       $("#upd-bar-in").style.width = Math.min(100, s.done / s.total * 100).toFixed(1) + "%";
     }
-    if (s.phase === "downloading") { setStatus("#upd-status", "info", `正在下载 ${fmtMB(s.done)} / ${fmtMB(s.total || 0)}`); return; }
+    if (s.phase === "downloading") { setStatus("#upd-pop-status", "info", `正在下载 ${fmtMB(s.done)} / ${fmtMB(s.total || 0)}`); return; }
+    if (!timer) return;                       // 上一次查询已经处理过结果
     clearInterval(timer); timer = null;
-    if (s.phase === "error") { setStatus("#upd-status", "err", s.message); $("#upd-go").disabled = false; return; }
+    if (s.phase === "error") { fail(s.message); return; }
     if (s.phase === "ready") {
-      if (!confirm("新版本已下载。现在安装吗？程序会关闭并自动重新打开（范文库、设置等数据不受影响）。没导出的内容请先导出。")) {
-        setStatus("#upd-status", "ok", "已下载，点“下载并安装”可随时安装。"); $("#upd-go").disabled = false; return;
-      }
-      try {
-        const r = await api("/api/update/apply", { body: {} });
-        setStatus("#upd-status", "info", r.message);
-      } catch (e) { setStatus("#upd-status", "err", e.message); $("#upd-go").disabled = false; }
+      setStatus("#upd-pop-status", "info", "下载完成，正在保存写作内容……");
+      if (App.pages.write.flush) await App.pages.write.flush();
+      await api("/api/update/apply", { body: {} });
+      setStatus("#upd-pop-status", "info", "正在安装，程序会自动关闭再重新打开，大约需要一分钟，请不要手动打开。");
     }
   }
-  $("#upd-check").addEventListener("click", () => check(false));
-  $("#upd-go").addEventListener("click", async () => {
-    $("#upd-go").disabled = true;
+  async function go() {
+    if (App.pages.write.busy && App.pages.write.busy()) { toast("正在写作，请等写完或点“停止”后再更新"); return; }
+    btn("#upd-pop-go", false); btn("#upd-pop-later", false); btn("#upd-pop-skip", false);
+    setStatus("#upd-pop-status", "info", "正在连接 GitHub 下载……");
     try {
       const st = await api("/api/update/status");
       if (st.phase !== "ready") await api("/api/update/download", { body: {} });
-      timer = setInterval(() => poll().catch(e => { clearInterval(timer); setStatus("#upd-status", "err", e.message); }), 700);
-    } catch (e) { setStatus("#upd-status", "err", e.message); $("#upd-go").disabled = false; }
+      timer = setInterval(() => poll().catch(e => fail(e.message)), 700);
+    } catch (e) { fail(e.message); }
+  }
+  $("#upd-pop-go").addEventListener("click", go);
+  $("#upd-pop-later").addEventListener("click", () => {
+    localStorage.setItem("xcl-upd-later", info.release.tag + "|" + today());        // 这一版今天不再弹
+    closePop();
   });
-  document.addEventListener("click", e => { if (e.target.id === "upd-banner-go") showPage("settings"); });
+  $("#upd-pop-skip").addEventListener("click", closePop);
+
+  /* 打开软件时检查；正在写作就等写完再弹 */
+  async function autoCheck() {
+    const d = await check(true);
+    if (!d || !d.ok || !d.has_update || !d.can_apply) return;
+    if (!d.forced && localStorage.getItem("xcl-upd-later") === d.release.tag + "|" + today()) return;
+    const show = () => {
+      if (App.pages.write.busy && App.pages.write.busy()) { setTimeout(show, 5000); return; }
+      openPop();
+    };
+    show();
+  }
+
+  $("#upd-check").addEventListener("click", () => check(false));
+  $("#upd-go").addEventListener("click", () => { openPop(); go(); });
+  document.addEventListener("click", e => {
+    if (e.target.id !== "upd-banner-go") return;
+    if (info && info.can_apply) openPop(); else showPage("settings");
+  });
   $("#upd-auto").addEventListener("change", () => localStorage.setItem("xcl-upd-auto", $("#upd-auto").checked ? "1" : "0"));
   return {
     init(cfgResp) {
       $("#upd-current").textContent = cfgResp.version;
       $("#upd-auto").checked = localStorage.getItem("xcl-upd-auto") !== "0";
-      const today = new Date().toISOString().slice(0, 10);
-      if ($("#upd-auto").checked && localStorage.getItem("xcl-upd-last") !== today) {
-        localStorage.setItem("xcl-upd-last", today);
-        setTimeout(() => check(true), 3000);
-      }
+      if ($("#upd-auto").checked) setTimeout(autoCheck, 1500);
     },
   };
 })();

@@ -36,6 +36,9 @@ class _H(BaseHTTPRequestHandler):
             assets.append({"name": "SHA256SUMS.txt", "size": len(sums), "url": f"{base}/assets/SHA256SUMS.txt"})
             rel = {"tag_name": m.tag, "name": m.tag, "body": m.notes, "published_at": "2026-12-16T00:00:00Z", "assets": assets}
             return self._send(200, json.dumps(rel).encode())
+        if self.path.startswith(f"/repos/{GITHUB_REPO}/releases?"):
+            rels = [{"tag_name": m.tag, "body": m.notes}] + [{"tag_name": t, "body": b} for t, b in m.history]
+            return self._send(200, json.dumps(rels).encode())
         if self.path.startswith("/assets/"):
             name = self.path[len("/assets/"):]
             if name == "SHA256SUMS.txt":
@@ -59,6 +62,7 @@ class MockGitHub:
     def __init__(self, port=0, tag="", files=None, notes="修复若干问题"):
         self.tag, self.files, self.notes, self.sums = tag, files or {}, notes, {}
         self.requests, self.files_sums = [], b""
+        self.history = []             # 更早的发布：[(版本, 说明), ...]
         self.httpd = ThreadingHTTPServer(("127.0.0.1", port), _H)
         self.httpd.daemon_threads = True
         self.httpd.mock = self

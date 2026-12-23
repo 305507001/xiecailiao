@@ -113,6 +113,22 @@ def work_dir():
 
 
 # ---------------- 检查 ----------------
+FORCE_MARK = "[必须更新]"     # 发版说明（标签说明）里写上这个标记，弹窗就不给“稍后再说”
+
+
+def _forced(rel):
+    """从当前版本到最新版之间，只要有一个版本标了“必须更新”就算。"""
+    if FORCE_MARK in (rel.get("body") or ""):
+        return True
+    try:
+        with _open(f"{API}/repos/{GITHUB_REPO}/releases?per_page=30") as r:
+            rels = json.loads(r.read().decode("utf-8"))
+        return any(FORCE_MARK in (x.get("body") or "") and parse_version(x.get("tag_name")) > parse_version(__version__)
+                   for x in rels)
+    except Exception:  # noqa: BLE001  查不到就按普通更新处理
+        return False
+
+
 def check():
     info = {"current": __version__, "can_apply": can_apply(), "repo": GITHUB_REPO}
     try:
@@ -124,7 +140,7 @@ def check():
     assets = {a.get("name"): a for a in rel.get("assets") or []}
     asset = wanted_asset(assets)
     has = parse_version(tag) > parse_version(__version__)
-    release = {"tag": tag, "name": rel.get("name") or tag, "notes": (rel.get("body") or "").strip(),
+    release = {"tag": tag, "name": rel.get("name") or tag, "notes": (rel.get("body") or "").replace(FORCE_MARK, "").strip(),
                "published_at": rel.get("published_at") or "",
                "asset": {"name": asset["name"], "size": asset.get("size") or 0, "url": asset["url"]} if asset else None,
                "sums_url": assets[SUMS]["url"] if SUMS in assets else ""}
@@ -134,7 +150,9 @@ def check():
     msg = ("发现新版本 " + tag) if has else ("已经是最新版本（" + __version__ + "）")
     if has and not asset:
         msg += "，但还没有本系统的安装包"
-    return dict(info, ok=True, has_update=has and bool(asset), latest=tag, release=release, message=msg)
+    has_update = has and bool(asset)
+    return dict(info, ok=True, has_update=has_update, forced=has_update and _forced(rel), latest=tag,
+                release=release, message=msg)
 
 
 # ---------------- 下载 ----------------

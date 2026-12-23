@@ -1,4 +1,6 @@
 # 在 GitHub 的 Windows 云服务器上打包 exe（不用任何密钥，测试只用模拟接口）
+# 互不依赖的部分同时跑：build（当前版本）、build-fake（假的新版本 9.9.9）、replay（诊断回放）；
+# 前两个都好了再跑 update-e2e（真的开着窗口在线更新一遍）。
 name: build-windows-exe
 
 on:
@@ -124,23 +126,66 @@ jobs:
           path: dist-installer/xiecailiao-setup.exe
           retention-days: 30
 
-      # ---------- 在线更新端到端：当前版本 → 假的新版本 9.9.9（模拟 GitHub），安装版和解压版各走一遍 ----------
+  # ---------- 在线更新端到端用的“假新版本 9.9.9” ----------
+  build-fake:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - name: Build a fake newer release (9.9.9)
         run: |
-          New-Item -ItemType Directory -Force e2e, e2e\rel | Out-Null
-          Copy-Item dist-installer\xiecailiao-setup.exe e2e\cur-setup.exe
-          Copy-Item -Recurse dist\写材料助手 e2e\cur-portable
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install -q -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw "pip failed" }
+          "ok" | Out-File -Encoding ascii .venv\installed.ok
           (Get-Content app\version.py -Raw -Encoding utf8) -replace '__version__ = ".*"', '__version__ = "9.9.9"' | Set-Content app\version.py -Encoding utf8
           cmd /c "打包exe.bat <nul"; if ($LASTEXITCODE -ne 0) { throw "rebuild failed" }
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress | Out-Null }
           cmd /c "打包安装程序.bat <nul"; if ($LASTEXITCODE -ne 0) { throw "rebuild installer failed" }
-          Copy-Item dist-installer\xiecailiao-setup.exe e2e\rel\xiecailiao-setup.exe
-          .venv\Scripts\python.exe -c "import os,zipfile; z=zipfile.ZipFile(r'e2e\rel\xiecailiao-windows.zip','w',zipfile.ZIP_DEFLATED); [z.write(os.path.join(r,f), os.path.relpath(os.path.join(r,f),'dist')) for r,_,fs in os.walk('dist') for f in fs]; z.close()"
-          git checkout -- app/version.py
-          Get-ChildItem e2e\rel | Select-Object Name, Length
+          New-Item -ItemType Directory -Force rel | Out-Null
+          Copy-Item dist-installer\xiecailiao-setup.exe rel\xiecailiao-setup.exe
+          .venv\Scripts\python.exe -c "import os,zipfile; z=zipfile.ZipFile(r'rel\xiecailiao-windows.zip','w',zipfile.ZIP_DEFLATED); [z.write(os.path.join(r,f), os.path.relpath(os.path.join(r,f),'dist')) for r,_,fs in os.walk('dist') for f in fs]; z.close()"
+          Get-ChildItem rel | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-fake-release
+          path: rel/
+          retention-days: 1
 
+  # 当前版本 → 9.9.9（模拟 GitHub），安装版和解压版各走一遍
+  update-e2e:
+    needs: [build, build-fake]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v4
+        with:
+          name: xiecailiao-setup
+          path: e2e/cur
+      - uses: actions/download-artifact@v4
+        with:
+          name: xiecailiao-windows
+          path: e2e/portable
+      - uses: actions/download-artifact@v4
+        with:
+          name: e2e-fake-release
+          path: e2e/rel
       - name: Online update end-to-end (installed and portable)
         run: |
-          $gh = Start-Process .venv\Scripts\python.exe -ArgumentList '-m','tests.mock_github','18090','v9.9.9','e2e\rel\xiecailiao-setup.exe','e2e\rel\xiecailiao-windows.zip' -PassThru -WindowStyle Hidden
+          $gh = Start-Process python -ArgumentList '-m','tests.mock_github','18090','v9.9.9','e2e\rel\xiecailiao-setup.exe','e2e\rel\xiecailiao-windows.zip' -PassThru -WindowStyle Hidden
           Start-Sleep 4
           $env:XCL_UPDATE_API = 'http://127.0.0.1:18090'
 
@@ -194,7 +239,7 @@ jobs:
           }
 
           # 安装版：装当前版本到默认位置，在线升级（走安装程序静默安装）
-          $p = Start-Process e2e\cur-setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          $p = Start-Process e2e\cur\xiecailiao-setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "install failed" }
           Test-Update "$env:LOCALAPPDATA\Programs\写材料助手\写材料助手.exe" 'xiecailiao-setup.exe' 'installed'
           $reg = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.DisplayName -eq '写材料助手' }
@@ -202,14 +247,21 @@ jobs:
           if ($reg.DisplayVersion -ne '9.9.9') { throw "apps list version not updated" }
 
           # 解压版：在线升级（走压缩包替换文件）
-          Test-Update (Resolve-Path 'e2e\cur-portable\写材料助手.exe').Path 'xiecailiao-windows.zip' 'portable'
+          Test-Update (Resolve-Path 'e2e\portable\写材料助手\写材料助手.exe').Path 'xiecailiao-windows.zip' 'portable'
 
           Stop-Process -Id $gh.Id -Force
           Write-Host "online update e2e OK (installed + portable)"
 
-      # 诊断回放（允许失败）：用户实际遇到的“1.0.3 在软件里更新到 1.0.4 后打不开”
+  # 诊断回放（允许失败）：用户实际遇到的“1.0.3 在软件里更新到 1.0.4 后打不开”
+  replay:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    defaults:
+      run:
+        shell: pwsh
+    steps:
       - name: Diagnostic replay - released 1.0.3 updating to real v1.0.4 (window open)
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -56,6 +56,23 @@ class TestUpdate(unittest.TestCase):
         self.assertFalse(d["ok"])
         self.assertIn("还没有发布", d["message"])
 
+    def test_forced_mark(self):
+        self.assertFalse(updater.check()["forced"])
+        self.gh.notes = "修复重要问题\n[必须更新]"
+        d = updater.check()
+        self.assertTrue(d["forced"])
+        self.assertEqual(d["release"]["notes"], "修复重要问题")            # 标记不显示给用户
+        # 最新版没标，但漏掉的中间版本标了 → 也算必须更新；比当前还旧的不算
+        self.gh.notes = "普通更新"
+        self.gh.history = [("v9.8.0", "[必须更新]"), ("v0.1.0", "x")]
+        self.assertTrue(updater.check()["forced"])
+        self.gh.history = [("v0.1.0", "[必须更新]")]
+        self.assertFalse(updater.check()["forced"])
+        # 已是最新版时不会强制
+        self.gh.tag, self.gh.notes = "v0.0.1", "[必须更新]"
+        d = updater.check()
+        self.assertFalse(d["has_update"] or d["forced"])
+
     def test_token_not_sent_to_storage(self):
         os.environ["XCL_GITHUB_TOKEN"] = "t-123"
         try:
