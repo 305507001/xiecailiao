@@ -141,6 +141,7 @@ jobs:
       - name: Build a fake newer release (9.9.9)
         run: |
           python -m venv .venv
+          .venv\Scripts\python.exe -m pip install -q --upgrade pip   # 自带的旧版 pip 读不了 requirements.txt 里的中文注释
           .venv\Scripts\python.exe -m pip install -q -r requirements.txt
           if ($LASTEXITCODE -ne 0) { throw "pip failed" }
           "ok" | Out-File -Encoding ascii .venv\installed.ok
